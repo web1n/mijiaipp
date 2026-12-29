@@ -1,6 +1,8 @@
 mod attributes;
 mod http;
 mod jobs;
+mod media;
+mod validation;
 mod wire;
 
 use std::collections::HashSet;
@@ -15,15 +17,13 @@ use hyper::http::uri::Authority;
 use time::OffsetDateTime;
 
 use crate::job::Jobs;
-use crate::printer::{Printer, PrinterCapabilities};
+use crate::printer::Printer;
 
-use attributes::{
-    color_name, date_time, media_collection_matches, media_name, printer_attributes,
-    resolution_matches, sides_name, text,
-};
+use attributes::{date_time, printer_attributes, text};
+use validation::{supports_orientation, validate};
 use wire::{
-    Attribute, BOOLEAN, CHARSET, Group, Header, INTEGER, JOB, KEYWORD, LANGUAGE, MIME, OPERATION,
-    PRINTER, UNSUPPORTED, URI, Value,
+    Attribute, CHARSET, Group, Header, INTEGER, JOB, KEYWORD, LANGUAGE, MIME, OPERATION, PRINTER,
+    UNSUPPORTED, URI, Value,
 };
 
 pub use http::serve;
@@ -353,189 +353,5 @@ fn unsupported(status: u16, attributes: impl IntoIterator<Item = Attribute>) -> 
     )
 }
 
-fn validate(
-    operation: &[Attribute],
-    template: &[Attribute],
-    capabilities: &PrinterCapabilities,
-    default_format: Option<&str>,
-) -> Result<OperationResponse, u16> {
-    if let Some(ranges) = attribute(template, "page-ranges") {
-        jobs::page_ranges(ranges)?;
-    }
-    let strict = match attribute(operation, "ipp-attribute-fidelity") {
-        Some(attr) => match attr.single().and_then(|value| value.bytes(BOOLEAN)) {
-            Some([0]) => false,
-            Some([1]) => true,
-            _ => return Err(BAD_REQUEST),
-        },
-        None => false,
-    };
-    if let Some(compression) = attribute(operation, "compression") {
-        let value = required_string(compression, "compression", KEYWORD)?;
-        if value != "none" {
-            return Ok(unsupported(COMPRESSION_UNSUPPORTED, [compression.clone()]));
-        }
-    }
-
-    if let (Some(media), Some(media_col)) = (
-        attribute(template, "media"),
-        attribute(template, "media-col"),
-    ) {
-        return Ok(unsupported(
-            CONFLICTING_ATTRIBUTES,
-            [media.clone(), media_col.clone()],
-        ));
-    }
-    let document_format = attribute(operation, "document-format")
-        .and_then(Attribute::single)
-        .and_then(|value| value.as_str(MIME))
-        .filter(|&format| format != crate::document::AUTO)
-        .or(default_format);
-    let accepts_orientation = supports_orientation(capabilities, document_format);
-    let mut unsupported_values = Vec::new();
-    let mut invalid_media_collection = false;
-    for attr in template {
-        if attr.name == "media-col"
-            && matches!(attr.single(), Some(Value::Collection(members)) if has_conflicting_media_size(members))
-        {
-            invalid_media_collection = true;
-        }
-        if !template_supported(attr, capabilities)
-            || (attr.name == "orientation-requested" && !accepts_orientation)
-        {
-            let mut rejected = attr.clone();
-            if !matches!(
-                attr.name.as_str(),
-                "copies"
-                    | "media"
-                    | "media-col"
-                    | "printer-resolution"
-                    | "orientation-requested"
-                    | "print-color-mode"
-                    | "print-quality"
-                    | "sides"
-            ) {
-                rejected.values = vec![Value::scalar(0x10, [])];
-            }
-            unsupported_values.push(rejected);
-        }
-    }
-    if unsupported_values.is_empty() {
-        Ok((OK, Vec::new()))
-    } else {
-        let status = if strict || invalid_media_collection {
-            ATTRIBUTES_UNSUPPORTED
-        } else {
-            IGNORED_ATTRIBUTES
-        };
-        Ok(unsupported(status, unsupported_values))
-    }
-}
-
-fn supports_orientation(capabilities: &PrinterCapabilities, format: Option<&str>) -> bool {
-    if let Some(format) = format.filter(|&format| format != crate::document::AUTO) {
-        crate::document::supports_orientation(format)
-    } else {
-        capabilities
-            .document_formats
-            .iter()
-            .any(|format| crate::document::supports_orientation(format))
-    }
-}
-
-fn template_supported(attr: &Attribute, capabilities: &PrinterCapabilities) -> bool {
-    if attr.name == "page-ranges" {
-        return true;
-    }
-    let Some(value) = attr.single() else {
-        return false;
-    };
-    match attr.name.as_str() {
-        "orientation-requested" => value
-            .as_number(wire::ENUM)
-            .and_then(crate::job::Orientation::from_ipp)
-            .is_some(),
-        "copies" => value.as_number(INTEGER).is_some_and(|number| {
-            let minimum = i32::from(capabilities.copies.start().get());
-            let maximum = i32::from(capabilities.copies.end().get());
-            (minimum..=maximum).contains(&number)
-        }),
-        "media" => capabilities
-            .media
-            .iter()
-            .any(|media| value.as_str(KEYWORD) == Some(media_name(&media.key))),
-        "media-col" => matches!(value, Value::Collection(members) if unique_names(members)
-            && !has_conflicting_media_size(members)
-            && capabilities.media.iter().any(|media| media_collection_matches(media, members))),
-        "printer-resolution" => capabilities
-            .resolutions
-            .iter()
-            .any(|dpi| resolution_matches(*dpi, value)),
-        "print-color-mode" => capabilities
-            .color_modes
-            .iter()
-            .any(|mode| value.as_str(KEYWORD) == Some(color_name(mode))),
-        "print-quality" => capabilities
-            .qualities
-            .iter()
-            .any(|quality| value.as_number(wire::ENUM) == Some(*quality as i32)),
-        "sides" => capabilities
-            .sides
-            .iter()
-            .any(|sides| value.as_str(KEYWORD) == Some(sides_name(sides))),
-        _ => false,
-    }
-}
-
-fn has_conflicting_media_size(members: &[Attribute]) -> bool {
-    attribute(members, "media-size").is_some() && attribute(members, "media-size-name").is_some()
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn unsupported_major_version_returns_closest_version_and_original_id() {
-        let header = Header {
-            version: [3, 0],
-            code: GET_PRINTER_ATTRIBUTES,
-            id: 47,
-        };
-        let authority = "localhost:8631".parse().unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let jobs = Jobs::new(state.path());
-        let context = RequestContext {
-            printer: None,
-            authority: &authority,
-            path: "/ipp/virtual",
-            queue_path: "/ipp/virtual",
-            peer: "127.0.0.1".parse().unwrap(),
-            jobs: &jobs,
-            started: Instant::now(),
-            started_utc: OffsetDateTime::now_utc(),
-        };
-        let response = respond(
-            &wire::encode(header, &[]),
-            &mut tokio::io::empty(),
-            &context,
-        )
-        .await
-        .unwrap();
-        let actual = Header::read(&mut response.as_slice()).unwrap();
-        assert_eq!(
-            actual,
-            Header {
-                version: [2, 0],
-                code: VERSION_UNSUPPORTED,
-                id: 47,
-            }
-        );
-    }
-
-    #[test]
-    fn invalid_host_port_does_not_default_to_631() {
-        assert!(!valid_authority(&"printer:65536".parse().unwrap()));
-        assert!(valid_authority(&"[::1]:8631".parse().unwrap()));
-    }
-}
+mod tests;
