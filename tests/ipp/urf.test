@@ -6,6 +6,7 @@
     ATTR language attributes-natural-language en
     ATTR uri printer-uri $uri
     STATUS successful-ok
+    EXPECT printer-make-and-model OF-TYPE text WITH-VALUE "RustIPP Builtin Driver"
     EXPECT document-format-supported WITH-VALUE image/urf
     EXPECT urf-supported WITH-VALUE W8
     EXPECT urf-supported WITH-VALUE SRGB24

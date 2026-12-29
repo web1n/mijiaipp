@@ -100,7 +100,7 @@ impl Backend for VirtualBackend {
                 key,
                 description: PrinterDescription {
                     name,
-                    make_and_model: "rustipp Virtual Printer".into(),
+                    make_and_model: "RustIPP Builtin Driver".into(),
                     capabilities: capabilities.clone(),
                 },
                 status: status.clone(),
