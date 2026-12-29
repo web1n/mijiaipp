@@ -13,7 +13,7 @@
     EXPECT printer-name OF-TYPE name WITH-VALUE "Virtual Printer"
     EXPECT printer-state OF-TYPE enum WITH-VALUE 3
     EXPECT printer-is-accepting-jobs OF-TYPE boolean WITH-VALUE false
-    EXPECT operations-supported OF-TYPE enum COUNT 2
+    EXPECT operations-supported OF-TYPE enum COUNT 7
     EXPECT media-col-database OF-TYPE collection COUNT 2
     EXPECT printer-resolution-supported OF-TYPE resolution WITH-VALUE 300dpi
     EXPECT !document-format-supported

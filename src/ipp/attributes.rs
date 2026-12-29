@@ -2,16 +2,25 @@ use std::collections::BTreeSet;
 
 use crate::printer::{ColorMode, Media, Printer, PrinterState, Resolution, Sides, StopReason};
 
+use super::jobs::OPERATIONS;
 use super::wire::{
     Attribute, CHARSET, ENUM, INTEGER, KEYWORD, LANGUAGE, MIME, NAME, RANGE, RESOLUTION, TEXT, URI,
     Value,
 };
-use super::{GET_PRINTER_ATTRIBUTES, VALIDATE_JOB};
+use crate::job::{Job, JobState};
 
-pub(crate) fn printer_attributes(printer: &Printer, uri: &str, uptime: i32) -> Vec<Attribute> {
+pub(crate) fn printer_attributes(
+    printer: &Printer,
+    uri: &str,
+    uptime: i32,
+    jobs: &[Job],
+) -> Vec<Attribute> {
     let capabilities = &printer.description.capabilities;
     let status = &printer.status;
     let (state, reason) = match status.state {
+        PrinterState::Idle if jobs.iter().any(|job| job.state == JobState::Processing) => {
+            (4, "none")
+        }
         PrinterState::Idle => (3, "none"),
         PrinterState::Processing => (4, "none"),
         PrinterState::Stopped(StopReason::Offline) => (5, "offline-report"),
@@ -37,12 +46,39 @@ pub(crate) fn printer_attributes(printer: &Printer, uri: &str, uptime: i32) -> V
         strings("ipp-versions-supported", KEYWORD, ["1.1", "2.0"]),
         Attribute::many(
             "operations-supported",
-            [VALIDATE_JOB, GET_PRINTER_ATTRIBUTES].map(|op| Value::number(ENUM, i32::from(op))),
+            OPERATIONS.map(|op| Value::number(ENUM, i32::from(op))),
         ),
         number("printer-state", ENUM, state),
         text("printer-state-reasons", KEYWORD, reason),
-        Attribute::new("printer-is-accepting-jobs", Value::boolean(false)),
-        number("queued-job-count", INTEGER, 0),
+        Attribute::new(
+            "printer-is-accepting-jobs",
+            Value::boolean(status.accepting_jobs && !capabilities.document_formats.is_empty()),
+        ),
+        Attribute::new("multiple-document-jobs-supported", Value::boolean(false)),
+        number(
+            "multiple-operation-time-out",
+            INTEGER,
+            crate::job::HELD_TIMEOUT_SECS as i32,
+        ),
+        strings(
+            "which-jobs-supported",
+            KEYWORD,
+            [
+                "not-completed",
+                "completed",
+                "all",
+                "pending",
+                "pending-held",
+                "processing",
+                "canceled",
+                "aborted",
+            ],
+        ),
+        number(
+            "queued-job-count",
+            INTEGER,
+            jobs.iter().filter(|job| !job.state.terminal()).count() as i32,
+        ),
         number("printer-up-time", INTEGER, uptime),
         text("compression-supported", KEYWORD, "none"),
         text("pdl-override-supported", KEYWORD, "not-attempted"),

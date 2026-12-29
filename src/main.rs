@@ -2,9 +2,11 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::num::{NonZeroU8, NonZeroU16};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clap::Parser;
 use rustipp::backend::VirtualBackend;
+use rustipp::job::Jobs;
 use rustipp::printer::{PrinterRegistry, load_or_create_namespace};
 use rustipp::{dnssd, ipp};
 use tokio::net::TcpListener;
@@ -54,10 +56,10 @@ async fn main() -> io::Result<()> {
             io::Error::other("Use --state-dir when the local data directory is unavailable")
         })?;
     let registry = PrinterRegistry::new(load_or_create_namespace(&state_dir)?);
-    let backend = VirtualBackend::new(args.virtual_dpi, args.virtual_printers);
+    let backend = Arc::new(VirtualBackend::new(args.virtual_dpi, args.virtual_printers));
     let shutdown = CancellationToken::new();
     let mut snapshots = registry.subscribe();
-    let discovery = registry.discover(&backend, shutdown.clone());
+    let discovery = registry.discover(backend.as_ref(), shutdown.clone());
     tokio::pin!(discovery);
 
     let result = if args.list_printers {
@@ -81,7 +83,20 @@ async fn main() -> io::Result<()> {
             result = snapshots.changed() => result.map_err(io::Error::other)?,
         }
         let listener = TcpListener::bind(args.listen).await?;
-        let server = serve(listener, &registry, shutdown.clone(), !args.no_dnssd);
+        let jobs = Jobs::new(&state_dir);
+        let server = async {
+            let network = async {
+                let result =
+                    serve(listener, &registry, &jobs, shutdown.clone(), !args.no_dnssd).await;
+                shutdown.cancel();
+                result
+            };
+            tokio::join!(
+                network,
+                jobs.run(&registry, backend.clone(), shutdown.clone())
+            )
+            .0
+        };
         tokio::pin!(server);
         tokio::select! {
             result = &mut discovery => return discovery_ended(result),
@@ -101,16 +116,17 @@ async fn main() -> io::Result<()> {
 async fn serve(
     listener: TcpListener,
     registry: &PrinterRegistry,
+    jobs: &Jobs,
     shutdown: CancellationToken,
     publish: bool,
 ) -> io::Result<()> {
     let address = listener.local_addr()?;
     if !publish || address.ip().is_loopback() {
-        return ipp::serve(listener, registry, shutdown).await;
+        return ipp::serve(listener, registry, jobs, shutdown).await;
     }
 
     let http = async {
-        let result = ipp::serve(listener, registry, shutdown.clone()).await;
+        let result = ipp::serve(listener, registry, jobs, shutdown.clone()).await;
         shutdown.cancel();
         result
     };

@@ -1,13 +1,19 @@
 mod attributes;
 mod http;
+mod jobs;
 mod wire;
 
 use std::collections::HashSet;
 use std::io;
+use std::net::IpAddr;
+use std::time::Instant;
+
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use hyper::Uri;
 use hyper::http::uri::Authority;
 
+use crate::job::Jobs;
 use crate::printer::{Printer, PrinterCapabilities};
 
 use attributes::{
@@ -37,11 +43,19 @@ const COMPRESSION_UNSUPPORTED: u16 = 0x040f;
 const OPERATION_UNSUPPORTED: u16 = 0x0501;
 const VERSION_UNSUPPORTED: u16 = 0x0503;
 
-fn respond(
+struct RequestContext<'a> {
+    printer: Option<&'a Printer>,
+    authority: &'a Authority,
+    path: &'a str,
+    peer: IpAddr,
+    jobs: &'a Jobs,
+    started: Instant,
+}
+
+async fn respond(
     input: &[u8],
-    printer: Option<&Printer>,
-    authority: &Authority,
-    uptime: i32,
+    document: &mut (impl AsyncRead + Unpin),
+    context: &RequestContext<'_>,
 ) -> io::Result<Vec<u8>> {
     let mut input = input;
     let request = Header::read(&mut input)?;
@@ -57,8 +71,9 @@ fn respond(
             text("attributes-natural-language", LANGUAGE, "en"),
         ],
     }];
-    let (status, extra) =
-        handle(request, input, printer, authority, uptime).unwrap_or_else(|error| (error, None));
+    let (status, extra) = handle(request, input, document, context)
+        .await
+        .unwrap_or_else(|error| (error, Vec::new()));
     groups.extend(extra);
     Ok(wire::encode(
         Header {
@@ -70,14 +85,13 @@ fn respond(
     ))
 }
 
-type OperationResponse = (u16, Option<Group>);
+type OperationResponse = (u16, Vec<Group>);
 
-fn handle(
+async fn handle(
     request: Header,
     mut payload: &[u8],
-    printer: Option<&Printer>,
-    authority: &Authority,
-    uptime: i32,
+    document: &mut (impl AsyncRead + Unpin),
+    context: &RequestContext<'_>,
 ) -> Result<OperationResponse, u16> {
     if request.id < 1 {
         return Err(BAD_REQUEST);
@@ -85,11 +99,11 @@ fn handle(
     if !matches!(request.version[0], 1 | 2) {
         return Err(VERSION_UNSUPPORTED);
     }
-    if !matches!(request.code, VALIDATE_JOB | GET_PRINTER_ATTRIBUTES) {
+    if !jobs::OPERATIONS.contains(&request.code) {
         return Err(OPERATION_UNSUPPORTED);
     }
     let groups = wire::decode_groups(&mut payload).map_err(|_| BAD_REQUEST)?;
-    if !payload.is_empty() {
+    if !document_empty(document).await? {
         return Err(BAD_REQUEST);
     }
 
@@ -107,7 +121,7 @@ fn handle(
     if !unique_names(operation) || !unique_names(template) {
         return Err(BAD_REQUEST);
     }
-    let [charset, language, target, ..] = operation else {
+    let [charset, language, _, ..] = operation else {
         return Err(BAD_REQUEST);
     };
     let charset = required_string(charset, "attributes-charset", CHARSET)?;
@@ -115,19 +129,11 @@ fn handle(
     if charset != "utf-8" {
         return Err(CHARSET_UNSUPPORTED);
     }
-    let target = required_string(target, "printer-uri", URI)?
-        .parse::<Uri>()
-        .map_err(|_| BAD_REQUEST)?;
-    if target.scheme_str() != Some("ipp") {
-        return Err(URI_SCHEME_UNSUPPORTED);
-    }
-    let printer = printer.ok_or(NOT_FOUND)?;
-    let target_host = target.authority().ok_or(BAD_REQUEST)?;
-    if target.path() != printer.resource_path
-        || target.query().is_some()
-        || !same_authority(target_host, authority)
-    {
-        return Err(NOT_FOUND);
+    let printer = context.printer.ok_or(NOT_FOUND)?;
+    let authority = context.authority;
+    let target = jobs::target(request.code, operation, printer, context)?;
+    if let Some(id) = target {
+        return jobs::job_operation(request.code, operation, printer, context, id);
     }
 
     if let Some(format) = attribute(operation, "document-format") {
@@ -145,11 +151,21 @@ fn handle(
     if request.code == VALIDATE_JOB {
         return validate(operation, template, &printer.description.capabilities);
     }
+    if request.code != GET_PRINTER_ATTRIBUTES {
+        return jobs::printer_operation(request.code, operation, printer, context);
+    }
 
     let mut attributes = printer_attributes(
         printer,
         &format!("ipp://{authority}{}", printer.resource_path),
-        uptime,
+        context
+            .started
+            .elapsed()
+            .as_secs()
+            .saturating_add(1)
+            .try_into()
+            .unwrap_or(i32::MAX),
+        &context.jobs.list(printer.id),
     );
     attributes.push(text(
         "printer-more-info",
@@ -184,13 +200,34 @@ fn handle(
             || requested.contains(attr.name.as_str())
             || requested.contains(group)
     });
-    Ok((
-        OK,
-        (!attributes.is_empty()).then_some(Group {
-            tag: PRINTER,
-            attributes,
-        }),
-    ))
+    let groups = (!attributes.is_empty()).then_some(Group {
+        tag: PRINTER,
+        attributes,
+    });
+    Ok((OK, groups.into_iter().collect()))
+}
+
+fn target_uri(attr: &Attribute, name: &str, authority: &Authority) -> Result<Uri, u16> {
+    let value = required_string(attr, name, URI)?;
+    if value.contains('#') {
+        return Err(BAD_REQUEST);
+    }
+    let uri = value.parse::<Uri>().map_err(|_| BAD_REQUEST)?;
+    if uri.scheme_str() != Some("ipp") {
+        return Err(URI_SCHEME_UNSUPPORTED);
+    }
+    if uri.query().is_some() || !same_authority(uri.authority().ok_or(BAD_REQUEST)?, authority) {
+        return Err(NOT_FOUND);
+    }
+    Ok(uri)
+}
+
+async fn document_empty(document: &mut (impl AsyncRead + Unpin)) -> Result<bool, u16> {
+    document
+        .read(&mut [0])
+        .await
+        .map(|read| read == 0)
+        .map_err(|_| BAD_REQUEST)
 }
 
 fn same_authority(target: &Authority, host: &Authority) -> bool {
@@ -240,10 +277,10 @@ fn attribute<'a>(attributes: &'a [Attribute], name: &str) -> Option<&'a Attribut
 fn unsupported(status: u16, attributes: impl IntoIterator<Item = Attribute>) -> OperationResponse {
     (
         status,
-        Some(Group {
+        vec![Group {
             tag: UNSUPPORTED,
             attributes: attributes.into_iter().collect(),
-        }),
+        }],
     )
 }
 
@@ -301,7 +338,7 @@ fn validate(
         }
     }
     if unsupported_values.is_empty() {
-        Ok((OK, None))
+        Ok((OK, Vec::new()))
     } else {
         let status = if strict || invalid_media_collection {
             ATTRIBUTES_UNSUPPORTED
@@ -353,15 +390,31 @@ fn has_conflicting_media_size(members: &[Attribute]) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn unsupported_major_version_returns_closest_version_and_original_id() {
+    #[tokio::test]
+    async fn unsupported_major_version_returns_closest_version_and_original_id() {
         let header = Header {
             version: [3, 0],
             code: GET_PRINTER_ATTRIBUTES,
             id: 47,
         };
         let authority = "localhost:8631".parse().unwrap();
-        let response = respond(&wire::encode(header, &[]), None, &authority, 1).unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let jobs = Jobs::new(state.path());
+        let context = RequestContext {
+            printer: None,
+            authority: &authority,
+            path: "/ipp/virtual",
+            peer: "127.0.0.1".parse().unwrap(),
+            jobs: &jobs,
+            started: Instant::now(),
+        };
+        let response = respond(
+            &wire::encode(header, &[]),
+            &mut tokio::io::empty(),
+            &context,
+        )
+        .await
+        .unwrap();
         let actual = Header::read(&mut response.as_slice()).unwrap();
         assert_eq!(
             actual,
