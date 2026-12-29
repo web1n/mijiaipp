@@ -153,7 +153,13 @@ async fn handle(
         }
     }
     if request.code == VALIDATE_JOB {
-        return validate(operation, template, &printer.description.capabilities);
+        let capabilities = &printer.description.capabilities;
+        return validate(
+            operation,
+            template,
+            capabilities,
+            capabilities.document_formats.first().map(String::as_str),
+        );
     }
     if request.code != GET_PRINTER_ATTRIBUTES {
         return jobs::printer_operation(
@@ -274,6 +280,7 @@ fn job_template_description(name: &str) -> bool {
     [
         "copies-",
         "page-ranges-",
+        "orientation-requested-",
         "media-",
         "printer-resolution-",
         "print-color-mode-",
@@ -301,6 +308,7 @@ fn validate(
     operation: &[Attribute],
     template: &[Attribute],
     capabilities: &PrinterCapabilities,
+    default_format: Option<&str>,
 ) -> Result<OperationResponse, u16> {
     if let Some(ranges) = attribute(template, "page-ranges") {
         jobs::page_ranges(ranges)?;
@@ -329,6 +337,17 @@ fn validate(
             [media.clone(), media_col.clone()],
         ));
     }
+    let accepts_orientation = match attribute(operation, "document-format")
+        .and_then(Attribute::single)
+        .and_then(|value| value.as_str(MIME))
+        .or(default_format)
+    {
+        Some(format) => crate::document::supports_orientation(format),
+        None => capabilities
+            .document_formats
+            .iter()
+            .any(|format| crate::document::supports_orientation(format)),
+    };
     let mut unsupported_values = Vec::new();
     let mut invalid_media_collection = false;
     for attr in template {
@@ -337,7 +356,9 @@ fn validate(
         {
             invalid_media_collection = true;
         }
-        if !template_supported(attr, capabilities) {
+        if !template_supported(attr, capabilities)
+            || (attr.name == "orientation-requested" && !accepts_orientation)
+        {
             let mut rejected = attr.clone();
             if !matches!(
                 attr.name.as_str(),
@@ -345,6 +366,7 @@ fn validate(
                     | "media"
                     | "media-col"
                     | "printer-resolution"
+                    | "orientation-requested"
                     | "print-color-mode"
                     | "sides"
             ) {
@@ -373,6 +395,10 @@ fn template_supported(attr: &Attribute, capabilities: &PrinterCapabilities) -> b
         return false;
     };
     match attr.name.as_str() {
+        "orientation-requested" => value
+            .as_number(wire::ENUM)
+            .and_then(crate::job::Orientation::from_ipp)
+            .is_some(),
         "copies" => value.as_number(INTEGER).is_some_and(|number| {
             let minimum = i32::from(capabilities.copies.start().get());
             let maximum = i32::from(capabilities.copies.end().get());

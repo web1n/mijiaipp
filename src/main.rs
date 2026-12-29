@@ -21,8 +21,8 @@ struct Args {
     list_printers: bool,
 
     /// Resolution of the virtual printer in dots per inch
-    #[arg(long, default_value = "300")]
-    virtual_dpi: NonZeroU16,
+    #[arg(long, default_value = "300", value_parser = clap::value_parser!(u16).range(1..=600))]
+    virtual_dpi: u16,
 
     /// Number of independent virtual printers
     #[arg(long, default_value = "1")]
@@ -56,7 +56,8 @@ async fn main() -> io::Result<()> {
             io::Error::other("Use --state-dir when the local data directory is unavailable")
         })?;
     let registry = PrinterRegistry::new(load_or_create_namespace(&state_dir)?);
-    let backend = Arc::new(VirtualBackend::new(args.virtual_dpi, args.virtual_printers));
+    let dpi = NonZeroU16::new(args.virtual_dpi).expect("CLI validates a positive resolution");
+    let backend = Arc::new(VirtualBackend::new(dpi, args.virtual_printers));
     let shutdown = CancellationToken::new();
     let mut snapshots = registry.subscribe();
     let discovery = registry.discover(backend.as_ref(), shutdown.clone());

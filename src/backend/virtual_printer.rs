@@ -70,7 +70,7 @@ impl Backend for VirtualBackend {
             resolutions: vec![self.resolution],
             color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
             sides: vec![Sides::OneSided],
-            document_formats: vec![TEXT.into()],
+            document_formats: vec![TEXT.into(), crate::document::JPEG.into()],
             copies: NonZeroU16::MIN..=NonZeroU16::new(99).unwrap(),
         };
         for index in 1..=self.printers.get() {

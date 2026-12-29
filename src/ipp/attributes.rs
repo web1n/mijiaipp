@@ -7,7 +7,7 @@ use super::wire::{
     Attribute, CHARSET, ENUM, INTEGER, KEYWORD, LANGUAGE, MIME, NAME, RANGE, RESOLUTION, TEXT, URI,
     Value,
 };
-use crate::job::{Job, JobState};
+use crate::job::{Job, JobState, Orientation};
 
 pub(crate) fn printer_attributes(
     printer: &Printer,
@@ -109,6 +109,7 @@ pub(crate) fn printer_attributes(
             [
                 "copies",
                 "page-ranges",
+                "orientation-requested",
                 "media",
                 "media-col",
                 "printer-resolution",
@@ -117,6 +118,23 @@ pub(crate) fn printer_attributes(
             ],
         ),
     ];
+    if capabilities
+        .document_formats
+        .iter()
+        .any(|format| crate::document::supports_orientation(format))
+    {
+        attributes.extend([
+            number(
+                "orientation-requested-default",
+                ENUM,
+                Orientation::Portrait as i32,
+            ),
+            Attribute::many(
+                "orientation-requested-supported",
+                Orientation::VALUES.map(|orientation| Value::number(ENUM, orientation as i32)),
+            ),
+        ]);
+    }
     if let Some(format) = capabilities.document_formats.first() {
         attributes.extend([
             text("document-format-default", MIME, format),

@@ -4,7 +4,7 @@ use tokio::io::AsyncRead;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use crate::job::{Job, JobOwner, JobState, PrintSettings, QueueError, UploadError};
+use crate::job::{Job, JobOwner, JobState, Orientation, PrintSettings, QueueError, UploadError};
 use crate::printer::{Printer, PrinterCapabilities};
 
 use super::attributes::{
@@ -116,7 +116,11 @@ pub(super) async fn printer_operation(
             if !printer.status.accepting_jobs || capabilities.document_formats.is_empty() {
                 return Err(NOT_ACCEPTING_JOBS);
             }
-            let (status, mut groups) = validate(operation, template, capabilities)?;
+            let selected = (code == PRINT_JOB)
+                .then(|| format(operation, capabilities))
+                .transpose()?;
+            let (status, mut groups) =
+                validate(operation, template, capabilities, selected.as_deref())?;
             if status >= 0x0400 {
                 return Ok((status, groups));
             }
@@ -124,8 +128,7 @@ pub(super) async fn printer_operation(
                 .unwrap_or("Untitled")
                 .to_owned();
             let settings = settings(template, capabilities, &groups);
-            let document = if code == PRINT_JOB {
-                let format = format(operation, capabilities)?;
+            let document = if let Some(format) = selected {
                 Some(
                     context
                         .jobs
@@ -268,6 +271,19 @@ pub(super) async fn job_operation(
                 .spool(document, format, &upload.cancellation)
                 .await
                 .map_err(upload_error)?;
+            if let Some(document) = &document
+                && let Some(orientation) = jobs
+                    .get(printer.id, id)
+                    .map_err(queue_error)?
+                    .settings
+                    .orientation
+                && !crate::document::supports_orientation(&document.format)
+            {
+                return Ok(unsupported(
+                    super::ATTRIBUTES_UNSUPPORTED,
+                    [number("orientation-requested", ENUM, orientation as i32)],
+                ));
+            }
             let job = jobs.attach(&upload, document, last).map_err(queue_error)?;
             Ok((OK, vec![submission_group(&job, printer, context)]))
         }
@@ -371,6 +387,9 @@ fn settings(
             || matches!(value("media-col"), Some(Value::Collection(members)) if media_collection_matches(media, members))
     }).or_else(|| caps.media.first()).map(|media| media.key.clone());
     PrintSettings {
+        orientation: value("orientation-requested")
+            .and_then(|value| value.as_number(ENUM))
+            .and_then(Orientation::from_ipp),
         page_ranges: attribute(template, "page-ranges")
             .and_then(|attr| page_ranges(attr).ok())
             .unwrap_or_default(),
@@ -479,6 +498,11 @@ fn job_group(
             job.impressions.unwrap_or(0).try_into().unwrap_or(i32::MAX),
         ),
     ]);
+    if let Some(orientation) = job.settings.orientation {
+        group
+            .attributes
+            .push(number("orientation-requested", ENUM, orientation as i32));
+    }
     if !job.settings.page_ranges.is_empty() {
         group.attributes.push(Attribute::many(
             "page-ranges",
@@ -510,7 +534,10 @@ fn job_group(
     }
     if !requested.contains(&"all") {
         group.attributes.retain(|attr| {
-            let shorthand = if matches!(attr.name.as_str(), "copies" | "page-ranges") {
+            let shorthand = if matches!(
+                attr.name.as_str(),
+                "copies" | "page-ranges" | "orientation-requested"
+            ) {
                 "job-template"
             } else {
                 "job-description"

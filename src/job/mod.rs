@@ -42,12 +42,43 @@ pub struct JobOwner {
 
 #[derive(Clone, Debug)]
 pub struct PrintSettings {
+    pub orientation: Option<Orientation>,
     pub copies: u16,
     pub page_ranges: Vec<RangeInclusive<u32>>,
     pub media: Option<String>,
     pub resolution: Option<Resolution>,
     pub color: Option<ColorMode>,
     pub sides: Option<Sides>,
+}
+
+impl PrintSettings {
+    pub(crate) fn includes_page(&self, page: u32) -> bool {
+        self.page_ranges.is_empty() || self.page_ranges.iter().any(|range| range.contains(&page))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
+pub enum Orientation {
+    Portrait = 3,
+    Landscape = 4,
+    ReverseLandscape = 5,
+    ReversePortrait = 6,
+}
+
+impl Orientation {
+    pub(crate) const VALUES: [Self; 4] = [
+        Self::Portrait,
+        Self::Landscape,
+        Self::ReverseLandscape,
+        Self::ReversePortrait,
+    ];
+
+    pub(crate) fn from_ipp(value: i32) -> Option<Self> {
+        Self::VALUES
+            .into_iter()
+            .find(|orientation| *orientation as i32 == value)
+    }
 }
 
 #[derive(Clone, Debug)]
