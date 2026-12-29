@@ -179,12 +179,15 @@ pub(crate) fn printer_attributes(
             .iter()
             .filter(|medium| status.ready_media.contains(&medium.key));
         attributes.extend([
-            text("media-default", KEYWORD, media_name(media)),
+            text("media-default", KEYWORD, media_name(&media.key)),
             Attribute::new("media-col-default", media_collection(media)),
             strings(
                 "media-supported",
                 KEYWORD,
-                capabilities.media.iter().map(media_name),
+                capabilities
+                    .media
+                    .iter()
+                    .map(|media| media_name(&media.key)),
             ),
             Attribute::many(
                 "media-col-database",
@@ -194,7 +197,11 @@ pub(crate) fn printer_attributes(
                 "media-size-supported",
                 capabilities.media.iter().map(media_size),
             ),
-            strings("media-ready", KEYWORD, ready.clone().map(media_name)),
+            strings(
+                "media-ready",
+                KEYWORD,
+                ready.clone().map(|media| media_name(&media.key)),
+            ),
             Attribute::many("media-col-ready", ready.map(media_collection)),
             strings("media-col-supported", KEYWORD, MEDIA_MEMBERS),
         ]);
@@ -285,8 +292,8 @@ const MARGINS: [Margin; 4] = [
     ("media-left-margin", |media| media.margins.left as i32),
 ];
 
-pub(crate) fn media_name(media: &Media) -> &str {
-    match media.key.as_str() {
+pub(super) fn media_name(key: &str) -> &str {
+    match key {
         "a4" => "iso_a4_210x297mm",
         "photo-2x3" => "custom_photo-2x3_2x3in",
         key => key,
@@ -295,7 +302,7 @@ pub(crate) fn media_name(media: &Media) -> &str {
 
 fn media_collection(media: &Media) -> Value {
     let mut members = vec![
-        text("media-key", KEYWORD, media_name(media)),
+        text("media-key", KEYWORD, media_name(&media.key)),
         Attribute::new("media-size", media_size(media)),
     ];
     members.extend(MARGINS.map(|(name, margin)| number(name, INTEGER, margin(media))));
@@ -315,7 +322,7 @@ pub(crate) fn media_collection_matches(media: &Media, members: &[Attribute]) -> 
             return false;
         };
         match member.name.as_str() {
-            "media-key" | "media-size-name" => value.as_str(KEYWORD) == Some(media_name(media)),
+            "media-key" | "media-size-name" => value.as_str(KEYWORD) == Some(media_name(&media.key)),
             "media-size" => matches!(value, Value::Collection(dimensions)
                 if dimensions.len() == 2
                     && dimensions.iter().any(|dimension| matches_dimension(dimension, "x-dimension", media.width))
@@ -335,7 +342,7 @@ fn matches_dimension(attribute: &Attribute, name: &str, length: u32) -> bool {
             == Some(length as i32)
 }
 
-fn resolution(dpi: Resolution) -> Value {
+pub(super) fn resolution(dpi: Resolution) -> Value {
     let mut bytes = Vec::with_capacity(9);
     bytes.extend(i32::from(dpi.x_dpi.get()).to_be_bytes());
     bytes.extend(i32::from(dpi.y_dpi.get()).to_be_bytes());

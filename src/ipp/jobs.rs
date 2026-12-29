@@ -8,8 +8,8 @@ use crate::job::{Job, JobOwner, JobState, Orientation, PrintSettings, QueueError
 use crate::printer::{Printer, PrinterCapabilities};
 
 use super::attributes::{
-    color_name, date_time, media_collection_matches, media_name, resolution_matches, sides_name,
-    text,
+    color_name, date_time, media_collection_matches, media_name, resolution, resolution_matches,
+    sides_name, text,
 };
 use super::wire::{
     Attribute, BOOLEAN, ENUM, Group, INTEGER, JOB, KEYWORD, MIME, NAME, NO_VALUE, RANGE, TEXT, URI,
@@ -406,9 +406,9 @@ fn settings(
         }
     };
     let media = caps.media.iter().find(|media| {
-        value("media").and_then(|v| v.as_str(KEYWORD)) == Some(media_name(media))
+        value("media").and_then(|v| v.as_str(KEYWORD)) == Some(media_name(&media.key))
             || matches!(value("media-col"), Some(Value::Collection(members)) if media_collection_matches(media, members))
-    }).map(|media| media.key.clone());
+    }).or_else(|| caps.media.first()).map(|media| media.key.clone());
     PrintSettings {
         orientation: value("orientation-requested")
             .and_then(|value| value.as_number(ENUM))
@@ -425,6 +425,7 @@ fn settings(
             .resolutions
             .iter()
             .find(|dpi| value("printer-resolution").is_some_and(|v| resolution_matches(**dpi, v)))
+            .or_else(|| caps.resolutions.first())
             .copied(),
         color: caps
             .color_modes
@@ -532,6 +533,26 @@ fn job_group(job: &Job, context: &RequestContext<'_>, requested: &[&str]) -> Gro
             job.impressions.unwrap_or(0).try_into().unwrap_or(i32::MAX),
         ),
     ]);
+    if let Some(media) = &job.settings.media {
+        group
+            .attributes
+            .push(text("media", KEYWORD, media_name(media)));
+    }
+    if let Some(dpi) = job.settings.resolution {
+        group
+            .attributes
+            .push(Attribute::new("printer-resolution", resolution(dpi)));
+    }
+    if let Some(color) = &job.settings.color {
+        group
+            .attributes
+            .push(text("print-color-mode", KEYWORD, color_name(color)));
+    }
+    if let Some(sides) = &job.settings.sides {
+        group
+            .attributes
+            .push(text("sides", KEYWORD, sides_name(sides)));
+    }
     if let Some(orientation) = job.settings.orientation {
         group
             .attributes
@@ -570,7 +591,13 @@ fn job_group(job: &Job, context: &RequestContext<'_>, requested: &[&str]) -> Gro
         group.attributes.retain(|attr| {
             let shorthand = if matches!(
                 attr.name.as_str(),
-                "copies" | "page-ranges" | "orientation-requested"
+                "copies"
+                    | "page-ranges"
+                    | "orientation-requested"
+                    | "media"
+                    | "printer-resolution"
+                    | "print-color-mode"
+                    | "sides"
             ) {
                 "job-template"
             } else {

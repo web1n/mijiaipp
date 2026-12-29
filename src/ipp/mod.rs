@@ -426,7 +426,7 @@ fn template_supported(attr: &Attribute, capabilities: &PrinterCapabilities) -> b
         "media" => capabilities
             .media
             .iter()
-            .any(|media| value.as_str(KEYWORD) == Some(media_name(media))),
+            .any(|media| value.as_str(KEYWORD) == Some(media_name(&media.key))),
         "media-col" => matches!(value, Value::Collection(members) if unique_names(members)
             && !has_conflicting_media_size(members)
             && capabilities.media.iter().any(|media| media_collection_matches(media, members))),
