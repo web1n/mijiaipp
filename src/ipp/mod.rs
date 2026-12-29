@@ -302,6 +302,7 @@ fn job_template_description(name: &str) -> bool {
         "media-",
         "printer-resolution-",
         "print-color-mode-",
+        "print-quality-",
         "sides-",
     ]
     .iter()
@@ -387,6 +388,7 @@ fn validate(
                     | "printer-resolution"
                     | "orientation-requested"
                     | "print-color-mode"
+                    | "print-quality"
                     | "sides"
             ) {
                 rejected.values = vec![Value::scalar(0x10, [])];
@@ -438,6 +440,10 @@ fn template_supported(attr: &Attribute, capabilities: &PrinterCapabilities) -> b
             .color_modes
             .iter()
             .any(|mode| value.as_str(KEYWORD) == Some(color_name(mode))),
+        "print-quality" => capabilities
+            .qualities
+            .iter()
+            .any(|quality| value.as_number(wire::ENUM) == Some(*quality as i32)),
         "sides" => capabilities
             .sides
             .iter()

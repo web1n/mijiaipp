@@ -35,6 +35,7 @@ pub struct PrinterCapabilities {
     pub media: Vec<Media>,
     pub resolutions: Vec<Resolution>,
     pub color_modes: Vec<ColorMode>,
+    pub qualities: Vec<PrintQuality>,
     pub sides: Vec<Sides>,
     pub document_formats: Vec<String>,
     pub copies: RangeInclusive<NonZeroU16>,
@@ -67,6 +68,14 @@ pub struct Resolution {
 pub enum ColorMode {
     Color,
     Monochrome,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
+pub enum PrintQuality {
+    Draft = 3,
+    Normal = 4,
+    High = 5,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

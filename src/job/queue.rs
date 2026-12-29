@@ -542,6 +542,7 @@ mod tests {
                         media: None,
                         resolution: None,
                         color: None,
+                        quality: None,
                         sides: None,
                     },
                     document,

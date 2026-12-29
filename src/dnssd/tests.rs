@@ -39,6 +39,7 @@ async fn updates_txt_and_withdraws_removed_queue() {
                             y_dpi: NonZeroU16::MIN,
                         }],
                         color_modes: vec![ColorMode::Monochrome],
+                        qualities: Vec::new(),
                         sides: vec![Sides::OneSided],
                         document_formats: vec![crate::document::URF.into()],
                         copies: NonZeroU16::MIN..=NonZeroU16::MIN,

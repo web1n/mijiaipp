@@ -9,7 +9,7 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::printer::{ColorMode, Resolution, Sides};
+use crate::printer::{ColorMode, PrintQuality, Resolution, Sides};
 
 pub use document::{Document, TEXT};
 pub(crate) use document::{UploadError, text_pages};
@@ -48,6 +48,7 @@ pub struct PrintSettings {
     pub media: Option<String>,
     pub resolution: Option<Resolution>,
     pub color: Option<ColorMode>,
+    pub quality: Option<PrintQuality>,
     pub sides: Option<Sides>,
 }
 

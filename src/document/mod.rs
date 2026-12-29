@@ -285,6 +285,7 @@ mod tests {
                 y_dpi: dpi,
             }],
             color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
+            qualities: Vec::new(),
             sides: vec![Sides::OneSided],
             document_formats: vec![JPEG.into()],
             copies: dpi..=dpi,
@@ -304,6 +305,7 @@ mod tests {
             media: Some("photo-2x3".into()),
             resolution: None,
             color: Some(ColorMode::Monochrome),
+            quality: None,
             sides: None,
         };
         let count = render(

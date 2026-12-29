@@ -118,9 +118,23 @@ pub(crate) fn printer_attributes(
                 "printer-resolution",
                 "print-color-mode",
                 "sides",
-            ],
+            ]
+            .into_iter()
+            .chain((!capabilities.qualities.is_empty()).then_some("print-quality")),
         ),
     ];
+    if let Some(default) = capabilities.qualities.first() {
+        attributes.extend([
+            number("print-quality-default", ENUM, *default as i32),
+            Attribute::many(
+                "print-quality-supported",
+                capabilities
+                    .qualities
+                    .iter()
+                    .map(|quality| Value::number(ENUM, *quality as i32)),
+            ),
+        ]);
+    }
     if capabilities
         .document_formats
         .iter()

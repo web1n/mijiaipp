@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use super::{Backend, DeviceKey, Discovery, DiscoveryEvent};
 use crate::job::{Document, Job, TEXT};
 use crate::printer::{
-    ColorMode, Margins, Media, Printer, PrinterCapabilities, PrinterDescription, PrinterState,
-    PrinterStatus, Resolution, Sides,
+    ColorMode, Margins, Media, PrintQuality, Printer, PrinterCapabilities, PrinterDescription,
+    PrinterState, PrinterStatus, Resolution, Sides,
 };
 
 pub struct VirtualBackend {
@@ -75,6 +75,7 @@ impl Backend for VirtualBackend {
             media,
             resolutions: vec![self.resolution],
             color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
+            qualities: vec![PrintQuality::Normal],
             sides: vec![Sides::OneSided],
             document_formats: vec![
                 crate::document::AUTO.into(),

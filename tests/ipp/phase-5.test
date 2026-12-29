@@ -12,6 +12,7 @@
     ATTR integer copies 2
     ATTR keyword media na_letter_8.5x11in
     ATTR keyword print-color-mode monochrome
+    ATTR enum print-quality 4
     ATTR resolution printer-resolution 300dpi
     ATTR keyword sides one-sided
     FILE $filename
@@ -32,6 +33,7 @@
     EXPECT job-impressions-completed WITH-VALUE 4
     EXPECT media WITH-VALUE na_letter_8.5x11in
     EXPECT print-color-mode WITH-VALUE monochrome
+    EXPECT print-quality OF-TYPE enum WITH-VALUE 4
     EXPECT printer-resolution WITH-VALUE 300dpi
     EXPECT sides WITH-VALUE one-sided
 }
@@ -128,6 +130,7 @@
     EXPECT job-state-reasons WITH-VALUE job-canceled-by-user
     EXPECT media WITH-VALUE iso_a4_210x297mm
     EXPECT print-color-mode WITH-VALUE color
+    EXPECT print-quality WITH-VALUE 4
     EXPECT printer-resolution WITH-VALUE 300dpi
     EXPECT sides WITH-VALUE one-sided
 }

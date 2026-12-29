@@ -435,6 +435,14 @@ fn settings(
             })
             .or_else(|| caps.color_modes.first())
             .copied(),
+        quality: caps
+            .qualities
+            .iter()
+            .find(|quality| {
+                value("print-quality").and_then(|v| v.as_number(ENUM)) == Some(**quality as i32)
+            })
+            .or_else(|| caps.qualities.first())
+            .copied(),
         sides: caps
             .sides
             .iter()
@@ -553,6 +561,11 @@ fn job_group(job: &Job, context: &RequestContext<'_>, requested: &[&str]) -> Gro
             .attributes
             .push(text("sides", KEYWORD, sides_name(sides)));
     }
+    if let Some(quality) = job.settings.quality {
+        group
+            .attributes
+            .push(number("print-quality", ENUM, quality as i32));
+    }
     if let Some(orientation) = job.settings.orientation {
         group
             .attributes
@@ -597,6 +610,7 @@ fn job_group(job: &Job, context: &RequestContext<'_>, requested: &[&str]) -> Gro
                     | "media"
                     | "printer-resolution"
                     | "print-color-mode"
+                    | "print-quality"
                     | "sides"
             ) {
                 "job-template"
