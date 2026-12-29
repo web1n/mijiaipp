@@ -24,33 +24,38 @@ impl Advertisement {
             }
             pdl.push_str(format);
         }
+        let mut txt = vec![
+            ("rp", printer.resource_path.trim_start_matches('/').into()),
+            ("txtvers", "1".into()),
+            ("UUID", printer.id.to_string()),
+            (
+                "ty",
+                truncate(&printer.description.make_and_model, 252).into(),
+            ),
+            (
+                "Color",
+                flag(capabilities.color_modes.contains(&ColorMode::Color)),
+            ),
+            (
+                "Duplex",
+                flag(
+                    capabilities
+                        .sides
+                        .iter()
+                        .any(|sides| *sides != Sides::OneSided),
+                ),
+            ),
+            ("pdl", pdl),
+        ];
+        let urf = crate::document::urf_capabilities(capabilities);
+        if !urf.is_empty() {
+            txt.push(("URF", urf.join(",")));
+        }
         Self {
             instance,
             suffix,
             hostname: format!("rustipp-{}.local.", printer.id.simple()),
-            txt: vec![
-                ("rp", printer.resource_path.trim_start_matches('/').into()),
-                ("txtvers", "1".into()),
-                ("UUID", printer.id.to_string()),
-                (
-                    "ty",
-                    truncate(&printer.description.make_and_model, 252).into(),
-                ),
-                (
-                    "Color",
-                    flag(capabilities.color_modes.contains(&ColorMode::Color)),
-                ),
-                (
-                    "Duplex",
-                    flag(
-                        capabilities
-                            .sides
-                            .iter()
-                            .any(|sides| *sides != Sides::OneSided),
-                    ),
-                ),
-                ("pdl", pdl),
-            ],
+            txt,
         }
     }
 }

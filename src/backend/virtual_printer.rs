@@ -75,6 +75,7 @@ impl Backend for VirtualBackend {
                 crate::document::PDF.into(),
                 crate::document::JPEG.into(),
                 crate::document::PWG_RASTER.into(),
+                crate::document::URF.into(),
             ],
             copies: NonZeroU16::MIN..=NonZeroU16::new(99).unwrap(),
         };

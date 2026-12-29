@@ -162,6 +162,14 @@ pub(crate) fn printer_attributes(
             ),
         ]);
     }
+    let urf = crate::document::urf_capabilities(capabilities);
+    if !urf.is_empty() {
+        attributes.push(strings(
+            "urf-supported",
+            KEYWORD,
+            urf.iter().map(String::as_str),
+        ));
+    }
     if let Some(media) = capabilities.media.first() {
         let ready = capabilities
             .media

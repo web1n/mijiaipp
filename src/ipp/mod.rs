@@ -74,6 +74,7 @@ async fn respond(
     let (status, extra) = handle(request, input, document, context)
         .await
         .unwrap_or_else(|error| (error, Vec::new()));
+    tracing::debug!(operation = request.code, status, "IPP request handled");
     groups.extend(extra);
     Ok(wire::encode(
         Header {
@@ -250,7 +251,10 @@ async fn document_empty(document: &mut (impl AsyncRead + Unpin)) -> Result<bool,
 
 fn same_authority(target: &Authority, host: &Authority) -> bool {
     valid_authority(target)
-        && target.host().eq_ignore_ascii_case(host.host())
+        && target
+            .host()
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(host.host().trim_end_matches('.'))
         && target.port_u16().unwrap_or(631) == host.port_u16().unwrap_or(631)
 }
 

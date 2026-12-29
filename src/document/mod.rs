@@ -14,6 +14,7 @@ use crate::printer::{ColorMode, Media, PrinterCapabilities, Resolution};
 
 pub(crate) const JPEG: &str = "image/jpeg";
 pub(crate) const PDF: &str = pdf::FORMAT;
+pub(crate) const URF: &str = "image/urf";
 pub(crate) const PWG_RASTER: &str = pwg::FORMAT;
 pub(crate) const PWG_RASTER_TYPES: [&str; 4] = pwg::TYPES;
 const MAX_PIXELS: u64 = 40_000_000;
@@ -72,6 +73,7 @@ fn render(
             cancellation,
             emit,
         ),
+        URF => pwg::render_urf(input, settings, capabilities, cancellation, emit),
         PWG_RASTER => pwg::render(input, settings, capabilities, cancellation, emit),
         JPEG => {
             let source = decode_jpeg(input)?;
@@ -204,6 +206,35 @@ fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Er
 
 pub(crate) fn supports_orientation(format: &str) -> bool {
     matches!(format, JPEG | PDF)
+}
+
+pub(crate) fn urf_capabilities(capabilities: &PrinterCapabilities) -> Vec<String> {
+    if !capabilities
+        .document_formats
+        .iter()
+        .any(|format| format == URF)
+    {
+        return Vec::new();
+    }
+    let mut resolutions: Vec<_> = capabilities
+        .resolutions
+        .iter()
+        .filter(|dpi| dpi.x_dpi == dpi.y_dpi)
+        .map(|dpi| dpi.x_dpi.to_string())
+        .collect();
+    resolutions.dedup();
+    if resolutions.is_empty() {
+        return Vec::new();
+    }
+    let mut values = vec![
+        "V1.4".into(),
+        "W8".into(),
+        format!("RS{}", resolutions.join("-")),
+    ];
+    if capabilities.color_modes.contains(&ColorMode::Color) {
+        values.push("SRGB24".into());
+    }
+    values
 }
 
 #[cfg(test)]

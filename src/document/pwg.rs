@@ -38,7 +38,7 @@ pub(super) fn render(
         exact(&mut input, &mut header)?;
         let page = Layout::parse(&header, settings, capabilities)?;
         let include = settings.includes_page(pages);
-        let result = page.read(&mut input, include, token)?;
+        let result = page.read(&mut input, include, token, false)?;
         if let Some(image) = result {
             emit(output_color(image, settings.color))?;
             selected += 1;
@@ -46,6 +46,41 @@ pub(super) fn render(
     }
     if pages == 0 {
         return Err(invalid("PWG Raster contains no pages"));
+    }
+    Ok(selected)
+}
+
+pub(super) fn render_urf(
+    mut input: impl BufRead,
+    settings: &PrintSettings,
+    capabilities: &PrinterCapabilities,
+    token: &CancellationToken,
+    mut emit: impl FnMut(DynamicImage) -> io::Result<()>,
+) -> io::Result<u32> {
+    let mut file_header = [0; 12];
+    exact(&mut input, &mut file_header)?;
+    if !file_header.starts_with(b"UNIRAST\0") {
+        return Err(invalid("Invalid Apple Raster sync word"));
+    }
+    let declared = u32::from_be_bytes(file_header[8..].try_into().unwrap());
+    let mut pages = 0;
+    let mut selected = 0;
+    while !input.fill_buf()?.is_empty() {
+        check_canceled(token)?;
+        pages += 1;
+        if pages > MAX_PAGES {
+            return Err(invalid("Apple Raster page count exceeds the limit"));
+        }
+        let mut header = [0; 32];
+        exact(&mut input, &mut header)?;
+        let page = Layout::parse_urf(&header, settings, capabilities)?;
+        if let Some(image) = page.read(&mut input, settings.includes_page(pages), token, true)? {
+            emit(output_color(image, settings.color))?;
+            selected += 1;
+        }
+    }
+    if pages == 0 || (declared != 0 && declared != u32::MAX && pages != declared) {
+        return Err(invalid("Apple Raster page count does not match its header"));
     }
     Ok(selected)
 }
@@ -88,28 +123,7 @@ impl Layout {
             x_dpi: dpi(276).ok_or_else(|| invalid("Invalid PWG Raster X resolution"))?,
             y_dpi: dpi(280).ok_or_else(|| invalid("Invalid PWG Raster Y resolution"))?,
         };
-        if !capabilities.resolutions.contains(&resolution)
-            || settings
-                .resolution
-                .is_some_and(|requested| requested != resolution)
-        {
-            return Err(invalid(
-                "PWG Raster resolution does not match the printer or job",
-            ));
-        }
-        if !capabilities.media.iter().any(|media| {
-            let (x, y) = media_pixels(media, resolution);
-            width.abs_diff(x) <= 1
-                && height.abs_diff(y) <= 1
-                && settings
-                    .media
-                    .as_ref()
-                    .is_none_or(|requested| requested == &media.key)
-        }) {
-            return Err(invalid(
-                "PWG Raster dimensions do not match supported job media",
-            ));
-        }
+        check_media(width, height, resolution, settings, capabilities)?;
         let pixels = match (field(400), field(384), field(388), field(420)) {
             (3, 1, 1, 1) => Pixels::Black1,
             (18, 1, 1, 1) => Pixels::Gray1,
@@ -135,11 +149,51 @@ impl Layout {
         })
     }
 
+    fn parse_urf(
+        header: &[u8; 32],
+        settings: &PrintSettings,
+        capabilities: &PrinterCapabilities,
+    ) -> io::Result<Self> {
+        let field =
+            |offset: usize| u32::from_be_bytes(header[offset..offset + 4].try_into().unwrap());
+        let (width, height) = (field(12), field(16));
+        check_dimensions(width, height)?;
+        let dpi = u16::try_from(field(20))
+            .ok()
+            .and_then(NonZeroU16::new)
+            .ok_or_else(|| invalid("Invalid Apple Raster resolution"))?;
+        check_media(
+            width,
+            height,
+            Resolution {
+                x_dpi: dpi,
+                y_dpi: dpi,
+            },
+            settings,
+            capabilities,
+        )?;
+        if header[2] >= 2 {
+            return Err(invalid("Only simplex Apple Raster pages are supported"));
+        }
+        let (pixels, samples) = match (header[0], header[1]) {
+            (8, 0) => (Pixels::Gray8, 1),
+            (24, 1) => (Pixels::Rgb8, 3),
+            _ => return Err(invalid("Unsupported Apple Raster pixel layout")),
+        };
+        Ok(Self {
+            width,
+            height,
+            pixels,
+            stride: width as usize * samples,
+        })
+    }
+
     fn read(
         &self,
         input: &mut impl Read,
         include: bool,
         token: &CancellationToken,
+        white_fill: bool,
     ) -> io::Result<Option<DynamicImage>> {
         let mut rows = self.height;
         let pixel_bytes = if matches!(self.pixels, Pixels::Rgb8) {
@@ -159,7 +213,7 @@ impl Layout {
             if repeat > rows {
                 return Err(invalid("PWG Raster row repetition exceeds page height"));
             }
-            unpack_row(input, &mut row, pixel_bytes)?;
+            unpack_row(input, &mut row, pixel_bytes, white_fill)?;
             if include {
                 for _ in 0..repeat {
                     match self.pixels {
@@ -191,9 +245,50 @@ impl Layout {
     }
 }
 
-fn unpack_row(input: &mut impl Read, mut row: &mut [u8], pixel_bytes: usize) -> io::Result<()> {
+fn check_media(
+    width: u32,
+    height: u32,
+    resolution: Resolution,
+    settings: &PrintSettings,
+    capabilities: &PrinterCapabilities,
+) -> io::Result<()> {
+    if !capabilities.resolutions.contains(&resolution)
+        || settings
+            .resolution
+            .is_some_and(|requested| requested != resolution)
+    {
+        return Err(invalid(
+            "Raster resolution does not match the printer or job",
+        ));
+    }
+    if !capabilities.media.iter().any(|media| {
+        let (x, y) = media_pixels(media, resolution);
+        width.abs_diff(x) <= 1
+            && height.abs_diff(y) <= 1
+            && settings
+                .media
+                .as_ref()
+                .is_none_or(|requested| requested == &media.key)
+    }) {
+        return Err(invalid(
+            "Raster dimensions do not match supported job media",
+        ));
+    }
+    Ok(())
+}
+
+fn unpack_row(
+    input: &mut impl Read,
+    mut row: &mut [u8],
+    pixel_bytes: usize,
+    white_fill: bool,
+) -> io::Result<()> {
     while !row.is_empty() {
         let code = octet(input)?;
+        if code == 128 && white_fill {
+            row.fill(255);
+            return Ok(());
+        }
         let count = match code {
             0..=127 => usize::from(code) + 1,
             129..=255 => 257 - usize::from(code),
@@ -225,7 +320,7 @@ fn octet(input: &mut impl Read) -> io::Result<u8> {
 fn exact(input: &mut impl Read, buffer: &mut [u8]) -> io::Result<()> {
     input.read_exact(buffer).map_err(|error| {
         if error.kind() == io::ErrorKind::UnexpectedEof {
-            invalid("Truncated PWG Raster data")
+            invalid("Truncated raster data")
         } else {
             error
         }
@@ -242,7 +337,7 @@ mod tests {
     fn decodes_literal_and_repeated_samples_in_one_row() {
         let data = [255, 1, 2, 3, 4, 5, 6, 1, 7, 8, 9];
         let mut row = [0; 12];
-        unpack_row(&mut data.as_slice(), &mut row, 3).unwrap();
+        unpack_row(&mut data.as_slice(), &mut row, 3, false).unwrap();
         assert_eq!(row, [1, 2, 3, 4, 5, 6, 7, 8, 9, 7, 8, 9]);
     }
 
@@ -260,6 +355,7 @@ mod tests {
                 &mut Cursor::new(data.into_inner()),
                 true,
                 &CancellationToken::new(),
+                false,
             )
             .unwrap()
             .unwrap()
@@ -274,7 +370,7 @@ mod tests {
     #[test]
     fn rejects_reserved_runs_and_runs_longer_than_the_row() {
         for mut data in [&[128][..], &[2, 0][..], &[255, 0][..]] {
-            assert!(unpack_row(&mut data, &mut [0; 2], 1).is_err());
+            assert!(unpack_row(&mut data, &mut [0; 2], 1, false).is_err());
         }
     }
 }
