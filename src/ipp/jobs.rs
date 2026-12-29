@@ -8,7 +8,8 @@ use crate::job::{Job, JobOwner, JobState, Orientation, PrintSettings, QueueError
 use crate::printer::{Printer, PrinterCapabilities};
 
 use super::attributes::{
-    color_name, media_collection_matches, media_name, resolution_matches, sides_name, text,
+    color_name, date_time, media_collection_matches, media_name, resolution_matches, sides_name,
+    text,
 };
 use super::wire::{
     Attribute, BOOLEAN, ENUM, Group, INTEGER, JOB, KEYWORD, MIME, NAME, NO_VALUE, RANGE, TEXT, URI,
@@ -510,6 +511,16 @@ fn job_group(job: &Job, context: &RequestContext<'_>, requested: &[&str]) -> Gro
         timestamp("time-at-creation", context.started, Some(job.created)),
         timestamp("time-at-processing", context.started, job.processing),
         timestamp("time-at-completed", context.started, job.completed),
+        date_time("date-time-at-creation", context.wall_time(job.created)),
+        date_time(
+            "date-time-at-processing",
+            job.processing
+                .and_then(|instant| context.wall_time(instant)),
+        ),
+        date_time(
+            "date-time-at-completed",
+            job.completed.and_then(|instant| context.wall_time(instant)),
+        ),
         number(
             "job-printer-up-time",
             INTEGER,

@@ -9,6 +9,7 @@
     STATUS successful-ok
     EXPECT document-format-default WITH-VALUE application/octet-stream
     EXPECT document-format-supported WITH-VALUE application/pdf
+    EXPECT printer-current-time OF-TYPE dateTime
 }
 {
     NAME "Submit a PDF without an explicit document-format"
@@ -36,5 +37,8 @@
     EXPECT job-uuid OF-TYPE uri WITH-VALUE /^urn:uuid:[0-9a-f-]+$/
     EXPECT job-impressions WITH-VALUE 2
     EXPECT job-impressions-completed WITH-VALUE 2
+    EXPECT date-time-at-creation OF-TYPE dateTime
+    EXPECT date-time-at-processing OF-TYPE dateTime
+    EXPECT date-time-at-completed OF-TYPE dateTime
     EXPECT document-format-supplied WITH-VALUE application/octet-stream
 }

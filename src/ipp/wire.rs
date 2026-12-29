@@ -9,6 +9,7 @@ pub const NO_VALUE: u32 = 0x13;
 pub const INTEGER: u32 = 0x21;
 pub const BOOLEAN: u32 = 0x22;
 pub const ENUM: u32 = 0x23;
+pub const DATE_TIME: u32 = 0x31;
 pub const RESOLUTION: u32 = 0x32;
 pub const RANGE: u32 = 0x33;
 pub const COLLECTION: u32 = 0x34;

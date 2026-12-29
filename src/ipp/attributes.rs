@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 
+use time::OffsetDateTime;
+
 use crate::printer::{ColorMode, Media, Printer, PrinterState, Resolution, Sides, StopReason};
 
 use super::jobs::OPERATIONS;
 use super::wire::{
-    Attribute, CHARSET, ENUM, INTEGER, KEYWORD, LANGUAGE, MIME, NAME, RANGE, RESOLUTION, TEXT, URI,
-    Value,
+    Attribute, CHARSET, DATE_TIME, ENUM, INTEGER, KEYWORD, LANGUAGE, MIME, NAME, NO_VALUE, RANGE,
+    RESOLUTION, TEXT, URI, Value,
 };
 use crate::job::{Job, JobState, Orientation};
 
@@ -80,6 +82,7 @@ pub(crate) fn printer_attributes(
             jobs.iter().filter(|job| !job.state.terminal()).count() as i32,
         ),
         number("printer-up-time", INTEGER, uptime),
+        date_time("printer-current-time", Some(OffsetDateTime::now_utc())),
         Attribute::new("page-ranges-supported", Value::boolean(true)),
         text("compression-supported", KEYWORD, "none"),
         text("pdl-override-supported", KEYWORD, "not-attempted"),
@@ -236,6 +239,32 @@ pub(crate) fn printer_attributes(
     }
     attributes.retain(|attribute| !attribute.values.is_empty());
     attributes
+}
+
+pub(super) fn date_time(name: &str, utc: Option<OffsetDateTime>) -> Attribute {
+    let value = match utc {
+        Some(utc) => {
+            let [year_high, year_low] = (utc.year() as u16).to_be_bytes();
+            Value::scalar(
+                DATE_TIME,
+                [
+                    year_high,
+                    year_low,
+                    u8::from(utc.month()),
+                    utc.day(),
+                    utc.hour(),
+                    utc.minute(),
+                    utc.second(),
+                    (utc.millisecond() / 100) as u8,
+                    b'+',
+                    0,
+                    0,
+                ],
+            )
+        }
+        None => Value::scalar(NO_VALUE, []),
+    };
+    Attribute::new(name, value)
 }
 
 const MEDIA_MEMBERS: [&str; 7] = [

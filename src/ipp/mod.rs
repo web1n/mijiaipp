@@ -12,6 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use hyper::Uri;
 use hyper::http::uri::Authority;
+use time::OffsetDateTime;
 
 use crate::job::Jobs;
 use crate::printer::{Printer, PrinterCapabilities};
@@ -51,11 +52,17 @@ struct RequestContext<'a> {
     peer: IpAddr,
     jobs: &'a Jobs,
     started: Instant,
+    started_utc: OffsetDateTime,
 }
 
 impl RequestContext<'_> {
     fn printer_uri(&self) -> String {
         format!("ipp://{}{}", self.authority, self.queue_path)
+    }
+
+    fn wall_time(&self, instant: Instant) -> Option<OffsetDateTime> {
+        let elapsed = instant.saturating_duration_since(self.started);
+        self.started_utc.checked_add(elapsed.try_into().ok()?)
     }
 }
 
@@ -465,6 +472,7 @@ mod tests {
             peer: "127.0.0.1".parse().unwrap(),
             jobs: &jobs,
             started: Instant::now(),
+            started_utc: OffsetDateTime::now_utc(),
         };
         let response = respond(
             &wire::encode(header, &[]),
