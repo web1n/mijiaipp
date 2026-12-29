@@ -3,7 +3,8 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use futures_util::TryStreamExt;
+use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::http::uri::Authority;
@@ -11,16 +12,17 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio_util::io::StreamReader;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
-use super::{respond, valid_authority};
+use super::{respond, valid_authority, wire};
 use crate::printer::{PrinterRegistry, RegistrySnapshot};
 
-const MAX_BODY: usize = 64 * 1024;
 const MAX_CONNECTIONS: usize = 128;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const ABOUT: &str = concat!("rustipp ", env!("CARGO_PKG_VERSION"), "\n");
@@ -107,19 +109,27 @@ impl Service {
             return empty(StatusCode::UNSUPPORTED_MEDIA_TYPE);
         }
         let path = path.to_owned();
-        let body = match tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            Limited::new(request.into_body(), MAX_BODY).collect(),
-        )
-        .await
-        {
-            Ok(Ok(body)) => body.to_bytes(),
-            Ok(Err(error)) if error.is::<LengthLimitError>() => {
-                return empty(StatusCode::PAYLOAD_TOO_LARGE);
-            }
+        let mut document = StreamReader::new(
+            request
+                .into_body()
+                .into_data_stream()
+                .map_err(io::Error::other),
+        );
+        let mut message =
+            match tokio::time::timeout(REQUEST_TIMEOUT, wire::read_message(&mut document)).await {
+                Ok(Ok(message)) => message,
+                Ok(Err(error)) => {
+                    debug!(%error, "Unable to read IPP request attributes");
+                    return empty(StatusCode::BAD_REQUEST);
+                }
+                Err(_) => return empty(StatusCode::REQUEST_TIMEOUT),
+            };
+        match tokio::time::timeout(REQUEST_TIMEOUT, document.read(&mut [0])).await {
+            Ok(Ok(0)) => {}
+            Ok(Ok(_)) => message.push(0),
             Ok(Err(_)) => return empty(StatusCode::BAD_REQUEST),
             Err(_) => return empty(StatusCode::REQUEST_TIMEOUT),
-        };
+        }
         let snapshot = self.registry.borrow().clone();
         let printer = snapshot
             .printers
@@ -127,12 +137,9 @@ impl Service {
             .find(|printer| printer.resource_path == path);
         let uptime =
             i32::try_from(self.started.elapsed().as_secs().saturating_add(1)).unwrap_or(i32::MAX);
-        match respond(&body, printer, &authority, uptime) {
+        match respond(&message, printer, &authority, uptime) {
             Ok(bytes) => response(StatusCode::OK, "application/ipp", bytes),
-            Err(error) => {
-                debug!(%error, "Unable to read IPP request header");
-                empty(StatusCode::BAD_REQUEST)
-            }
+            Err(_) => empty(StatusCode::BAD_REQUEST),
         }
     }
 

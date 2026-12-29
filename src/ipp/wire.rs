@@ -293,6 +293,41 @@ fn encode_field(bytes: &mut Vec<u8>, tag: u32, name: &[u8], value: &[u8]) {
     }
 }
 
+pub async fn read_message(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    const MAX_ATTRIBUTES: usize = 64 * 1024;
+
+    let mut message = vec![0; 8];
+    reader.read_exact(&mut message).await?;
+    loop {
+        let tag = reader.read_u8().await?;
+        if message.len() == MAX_ATTRIBUTES {
+            return Err(invalid("IPP attributes exceed the request limit"));
+        }
+        message.push(tag);
+        if tag == END_ATTRIBUTES {
+            return Ok(message);
+        }
+        if tag < 0x10 {
+            continue;
+        }
+        if tag == EXTENSION {
+            let extension = reader.read_u32().await?;
+            message.extend(extension.to_be_bytes());
+        }
+        for _ in 0..2 {
+            let size = reader.read_u16().await?;
+            if message.len() + 2 + usize::from(size) > MAX_ATTRIBUTES {
+                return Err(invalid("IPP attributes exceed the request limit"));
+            }
+            message.extend(size.to_be_bytes());
+            let start = message.len();
+            message.resize(start + usize::from(size), 0);
+            reader.read_exact(&mut message[start..]).await?;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
