@@ -67,6 +67,29 @@
     EXPECT job-state WITH-VALUE 4
 }
 {
+    NAME "Get a completed job by ID without listing the held job"
+    OPERATION Get-Jobs
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-ids $direct-id
+    STATUS successful-ok
+    EXPECT-ALL job-id WITH-VALUE $direct-id
+}
+{
+    NAME "Reject combining job IDs and a result limit"
+    OPERATION Get-Jobs
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-ids $direct-id
+    ATTR integer limit 1
+    STATUS client-error-conflicting-attributes
+    EXPECT limit IN-GROUP unsupported-attributes-tag
+}
+{
     NAME "Upload a document without sealing the job"
     OPERATION Send-Document
     GROUP operation

@@ -21,6 +21,7 @@
     EXPECT printer-resolution-supported OF-TYPE resolution WITH-VALUE 300dpi
     EXPECT document-format-supported WITH-VALUE text/plain
     EXPECT printer-get-attributes-supported WITH-VALUE document-format
+    EXPECT job-ids-supported OF-TYPE boolean WITH-VALUE true
     EXPECT orientation-requested-supported
 }
 {

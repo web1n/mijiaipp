@@ -16,9 +16,9 @@ use super::wire::{
     Value,
 };
 use super::{
-    BAD_REQUEST, COMPRESSION_UNSUPPORTED, FORMAT_UNSUPPORTED, GET_PRINTER_ATTRIBUTES, NOT_FOUND,
-    OK, OPERATION_UNSUPPORTED, OperationResponse, RequestContext, VALIDATE_JOB, attribute,
-    required_string, target_uri, unsupported, validate,
+    BAD_REQUEST, COMPRESSION_UNSUPPORTED, CONFLICTING_ATTRIBUTES, FORMAT_UNSUPPORTED,
+    GET_PRINTER_ATTRIBUTES, NOT_FOUND, OK, OPERATION_UNSUPPORTED, OperationResponse,
+    RequestContext, VALIDATE_JOB, attribute, required_string, target_uri, unsupported, validate,
 };
 
 pub const PRINT_JOB: u16 = 0x0002;
@@ -162,8 +162,29 @@ pub(super) async fn printer_operation(
             Ok((status, groups))
         }
         GET_JOBS => {
+            let ids = job_ids(operation)?;
+            if ids.is_some() {
+                let conflicts: Vec<_> = operation
+                    .iter()
+                    .filter(|attr| {
+                        matches!(
+                            attr.name.as_str(),
+                            "job-ids" | "limit" | "my-jobs" | "which-jobs"
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                if conflicts.len() > 1 {
+                    return Ok(unsupported(CONFLICTING_ATTRIBUTES, conflicts));
+                }
+            }
+            let default_scope = if ids.is_some() {
+                "all"
+            } else {
+                "not-completed"
+            };
             let scope =
-                optional_string(operation, "which-jobs", KEYWORD, 255)?.unwrap_or("not-completed");
+                optional_string(operation, "which-jobs", KEYWORD, 255)?.unwrap_or(default_scope);
             if !matches!(
                 scope,
                 "not-completed"
@@ -192,6 +213,7 @@ pub(super) async fn printer_operation(
                 .iter()
                 .filter(|job| {
                     job.id >= first
+                        && ids.as_ref().is_none_or(|ids| ids.contains(&job.id))
                         && (!my_jobs || job.owner == owner)
                         && match scope {
                             "completed" => job.state.terminal(),
@@ -211,14 +233,7 @@ pub(super) async fn printer_operation(
             Ok((OK, groups))
         }
         CANCEL_MY_JOBS => {
-            let ids = attribute(operation, "job-ids")
-                .map(|attr| {
-                    attr.values
-                        .iter()
-                        .map(|val| positive_number(val).ok_or(BAD_REQUEST))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()?;
+            let ids = job_ids(operation)?;
             if let Err(error) = context.jobs.cancel_many(printer.id, ids.as_deref(), &owner) {
                 let status = queue_error(error);
                 if let Some(ids) = attribute(operation, "job-ids") {
@@ -371,6 +386,17 @@ fn boolean(operation: &[Attribute], name: &str) -> Result<Option<bool>, u16> {
 
 fn positive_number(value: &Value) -> Option<i32> {
     value.as_number(INTEGER).filter(|number| *number > 0)
+}
+
+fn job_ids(operation: &[Attribute]) -> Result<Option<Vec<i32>>, u16> {
+    attribute(operation, "job-ids")
+        .map(|attr| {
+            attr.values
+                .iter()
+                .map(|value| positive_number(value).ok_or(BAD_REQUEST))
+                .collect()
+        })
+        .transpose()
 }
 
 fn optional_number(operation: &[Attribute], name: &str) -> Result<Option<i32>, u16> {

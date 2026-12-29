@@ -63,6 +63,7 @@ pub(crate) fn printer_attributes(
             Value::boolean(status.accepting_jobs && !capabilities.document_formats.is_empty()),
         ),
         Attribute::new("multiple-document-jobs-supported", Value::boolean(false)),
+        Attribute::new("job-ids-supported", Value::boolean(true)),
         number(
             "multiple-operation-time-out",
             INTEGER,
