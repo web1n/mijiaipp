@@ -1,10 +1,13 @@
 use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 
 use clap::Parser;
 use rustipp::backend::VirtualBackend;
+use rustipp::ipp;
 use rustipp::printer::{PrinterRegistry, load_or_create_namespace};
+use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
@@ -18,6 +21,10 @@ struct Args {
     /// Resolution of the virtual printer in dots per inch
     #[arg(long, default_value = "300")]
     virtual_dpi: NonZeroU16,
+
+    /// IPP listen address
+    #[arg(long, default_value = "127.0.0.1:8631")]
+    listen: SocketAddr,
 
     /// Directory for persistent printer identity
     #[arg(long)]
@@ -63,7 +70,18 @@ async fn main() -> io::Result<()> {
     } else {
         tokio::select! {
             result = &mut discovery => return discovery_ended(result),
-            result = tokio::signal::ctrl_c() => result,
+            result = snapshots.changed() => result.map_err(io::Error::other)?,
+        }
+        let listener = TcpListener::bind(args.listen).await?;
+        let server = ipp::serve(listener, &registry, shutdown.clone());
+        tokio::pin!(server);
+        tokio::select! {
+            result = &mut discovery => return discovery_ended(result),
+            result = &mut server => result,
+            result = tokio::signal::ctrl_c() => {
+                shutdown.cancel();
+                server.await.and(result)
+            }
         }
     };
 
