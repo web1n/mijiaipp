@@ -15,6 +15,7 @@ use crate::printer::{PrinterRegistry, RegistrySnapshot};
 use advertisement::Advertisement;
 
 const IPP_SUBTYPE: &str = "_print._sub._ipp._tcp.local.";
+const AIRPRINT_SUBTYPE: &str = "_universal._sub._ipp._tcp.local.";
 const LEGACY_TYPE: &str = "_printer._tcp.local.";
 const DAEMON_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -24,25 +25,29 @@ pub async fn publish(
     shutdown: CancellationToken,
 ) -> io::Result<()> {
     let daemon = ServiceDaemon::new().map_err(io::Error::other)?;
+    let airprint = match ServiceDaemon::new() {
+        Ok(daemon) => daemon,
+        Err(error) => {
+            stop(&daemon).await?;
+            return Err(io::Error::other(error));
+        }
+    };
     let mut publisher = Publisher {
         daemon,
+        airprint,
         listener,
         registered: BTreeMap::new(),
         minimum_suffixes: HashMap::new(),
     };
     let result = publisher.run(registry, shutdown).await;
-
-    // The daemon withdraws every registered name before acknowledging shutdown
-    let stopped = command(|| publisher.daemon.shutdown()).await?;
-    let cleanup = tokio::time::timeout(DAEMON_TIMEOUT, stopped.recv_async())
-        .await
-        .map_err(io::Error::other)?
-        .map_err(io::Error::other);
-    result.and(cleanup.map(|_| ()))
+    let (primary, airprint) = tokio::join!(stop(&publisher.daemon), stop(&publisher.airprint));
+    result.and(primary).and(airprint)
 }
 
 struct Publisher {
     daemon: ServiceDaemon,
+    // mdns-sd stores one subtype per service, so the AirPrint PTR has its own registration
+    airprint: ServiceDaemon,
     listener: SocketAddr,
     registered: BTreeMap<Uuid, Registration>,
     minimum_suffixes: HashMap<Uuid, u32>,
@@ -51,6 +56,7 @@ struct Publisher {
 struct Registration {
     advertisement: Advertisement,
     services: [ServiceInfo; 2],
+    airprint: Option<ServiceInfo>,
 }
 
 impl Publisher {
@@ -59,10 +65,13 @@ impl Publisher {
         registry: &PrinterRegistry,
         shutdown: CancellationToken,
     ) -> io::Result<()> {
-        self.daemon
-            .disable_interface(vec![IfKind::LoopbackV4, IfKind::LoopbackV6])
-            .map_err(io::Error::other)?;
+        for daemon in [&self.daemon, &self.airprint] {
+            daemon
+                .disable_interface(vec![IfKind::LoopbackV4, IfKind::LoopbackV6])
+                .map_err(io::Error::other)?;
+        }
         let events = self.daemon.monitor().map_err(io::Error::other)?;
+        let airprint_events = self.airprint.monitor().map_err(io::Error::other)?;
         let mut snapshots = registry.subscribe();
 
         loop {
@@ -76,6 +85,11 @@ impl Publisher {
                         break;
                     }
                     event = events.recv_async() => {
+                        if self.daemon_event(event.map_err(io::Error::other)?) {
+                            break;
+                        }
+                    }
+                    event = airprint_events.recv_async() => {
                         if self.daemon_event(event.map_err(io::Error::other)?) {
                             break;
                         }
@@ -119,11 +133,10 @@ impl Publisher {
                 .remove(&id)
                 .expect("Registration is present");
             for info in &registration.services {
-                let removed = command(|| self.daemon.unregister(info.get_fullname())).await?;
-                tokio::time::timeout(DAEMON_TIMEOUT, removed.recv_async())
-                    .await
-                    .map_err(io::Error::other)?
-                    .map_err(io::Error::other)?;
+                unregister(&self.daemon, info).await?;
+            }
+            if let Some(info) = &registration.airprint {
+                unregister(&self.airprint, info).await?;
             }
         }
 
@@ -144,14 +157,35 @@ impl Publisher {
                 )?,
                 self.service(&advertisement, LEGACY_TYPE, 0, &[])?,
             ];
+            let airprint = if advertisement.txt.iter().any(|(name, _)| *name == "URF") {
+                Some(self.service(
+                    &advertisement,
+                    AIRPRINT_SUBTYPE,
+                    self.listener.port(),
+                    &advertisement.txt,
+                )?)
+            } else {
+                if let Some(info) = self
+                    .registered
+                    .get(&id)
+                    .and_then(|current| current.airprint.as_ref())
+                {
+                    unregister(&self.airprint, info).await?;
+                }
+                None
+            };
             for service in &services {
                 command(|| self.daemon.register(service.clone())).await?;
+            }
+            if let Some(info) = &airprint {
+                command(|| self.airprint.register(info.clone())).await?;
             }
             self.registered.insert(
                 id,
                 Registration {
                     advertisement,
                     services,
+                    airprint,
                 },
             );
         }
@@ -225,6 +259,24 @@ impl Publisher {
         }
         false
     }
+}
+
+async fn unregister(daemon: &ServiceDaemon, info: &ServiceInfo) -> io::Result<()> {
+    let removed = command(|| daemon.unregister(info.get_fullname())).await?;
+    tokio::time::timeout(DAEMON_TIMEOUT, removed.recv_async())
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
+    Ok(())
+}
+
+async fn stop(daemon: &ServiceDaemon) -> io::Result<()> {
+    let stopped = command(|| daemon.shutdown()).await?;
+    tokio::time::timeout(DAEMON_TIMEOUT, stopped.recv_async())
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
+    Ok(())
 }
 
 async fn command<T>(mut send: impl FnMut() -> Result<T, Error>) -> io::Result<T> {

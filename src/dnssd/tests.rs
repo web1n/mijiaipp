@@ -5,7 +5,8 @@ use mdns_sd::{Receiver, ResolvedService, ServiceEvent};
 use super::*;
 use crate::backend::{DeviceKey, DiscoveryEvent};
 use crate::printer::{
-    ColorMode, PrinterCapabilities, PrinterDescription, PrinterState, PrinterStatus, Sides,
+    ColorMode, PrinterCapabilities, PrinterDescription, PrinterState, PrinterStatus, Resolution,
+    Sides,
 };
 
 #[tokio::test]
@@ -15,6 +16,7 @@ async fn updates_txt_and_withdraws_removed_queue() {
     let registry = PrinterRegistry::new(namespace);
     let browser = ServiceDaemon::new().unwrap();
     let events = browser.browse(IPP_SUBTYPE).unwrap();
+    let airprint = browser.browse(AIRPRINT_SUBTYPE).unwrap();
     let shutdown = CancellationToken::new();
     let publishing = tokio::spawn({
         let registry = registry.clone();
@@ -32,10 +34,13 @@ async fn updates_txt_and_withdraws_removed_queue() {
                     make_and_model: model.into(),
                     capabilities: PrinterCapabilities {
                         media: Vec::new(),
-                        resolutions: Vec::new(),
+                        resolutions: vec![Resolution {
+                            x_dpi: NonZeroU16::MIN,
+                            y_dpi: NonZeroU16::MIN,
+                        }],
                         color_modes: vec![ColorMode::Monochrome],
                         sides: vec![Sides::OneSided],
-                        document_formats: Vec::new(),
+                        document_formats: vec![crate::document::URF.into()],
                         copies: NonZeroU16::MIN..=NonZeroU16::MIN,
                     },
                 },
@@ -50,11 +55,15 @@ async fn updates_txt_and_withdraws_removed_queue() {
 
     register("Initial model");
     let initial = resolved(&events, &name, "Initial model").await;
+    let initial_airprint = resolved(&airprint, &name, "Initial model").await;
     assert_eq!(initial.get_port(), 8631);
     assert_eq!(initial.get_property_val_str("rp"), Some("ipp/test"));
+    assert_eq!(initial.get_fullname(), initial_airprint.get_fullname());
 
     register("Updated model");
     let updated = resolved(&events, &name, "Updated model").await;
+    let updated_airprint = resolved(&airprint, &name, "Updated model").await;
+    assert_eq!(updated.get_hostname(), updated_airprint.get_hostname());
     assert_eq!(initial.get_fullname(), updated.get_fullname());
     assert_eq!(
         initial.get_property_val_str("UUID"),
@@ -67,10 +76,21 @@ async fn updates_txt_and_withdraws_removed_queue() {
             key: DeviceKey::Primary,
         },
     );
+    tokio::join!(
+        removed(&events, &updated.fullname),
+        removed(&airprint, &updated.fullname)
+    );
+
+    shutdown.cancel();
+    publishing.await.unwrap().unwrap();
+    browser.shutdown().unwrap().recv_async().await.unwrap();
+}
+
+async fn removed(events: &Receiver<ServiceEvent>, expected: &str) {
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             if let ServiceEvent::ServiceRemoved(_, fullname) = events.recv_async().await.unwrap()
-                && fullname == updated.fullname
+                && fullname == expected
             {
                 break;
             }
@@ -78,10 +98,6 @@ async fn updates_txt_and_withdraws_removed_queue() {
     })
     .await
     .expect("Removed printer should send a DNS-SD goodbye");
-
-    shutdown.cancel();
-    publishing.await.unwrap().unwrap();
-    browser.shutdown().unwrap().recv_async().await.unwrap();
 }
 
 async fn resolved(
