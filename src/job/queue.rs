@@ -1,28 +1,27 @@
+mod scheduler;
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncRead, AsyncSeekExt};
+use tokio::io::AsyncRead;
 use tokio::sync::{Notify, Semaphore};
-use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::info;
 use uuid::Uuid;
 
 use super::document::{UploadError, spool};
 use super::id::JobIds;
-use super::{Document, Job, JobOwner, JobState, PrintSettings, Upload, text_pages};
-use crate::backend::Backend;
-use crate::printer::{Printer, PrinterRegistry, PrinterState, RegistrySnapshot};
+use super::{Document, Job, JobOwner, JobState, PrintSettings, Upload};
+use crate::printer::{Printer, PrinterState};
 
 const MAX_ACTIVE: usize = 128;
-const MAX_HISTORY: usize = 256;
 const SPOOL_SLOTS: usize = 16;
 const HELD_TIMEOUT: Duration = Duration::from_secs(super::HELD_TIMEOUT_SECS);
-const QUEUE_TIMEOUT: Duration = Duration::from_secs(300);
-const PRINT_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
 pub(crate) enum QueueError {
@@ -304,145 +303,6 @@ impl Jobs {
         self.0.wake.notify_one();
         Ok(())
     }
-
-    pub async fn run(
-        &self,
-        registry: &PrinterRegistry,
-        backend: Arc<dyn Backend>,
-        shutdown: CancellationToken,
-    ) {
-        let mut snapshots = registry.subscribe();
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        let mut workers = JoinSet::new();
-        while !shutdown.is_cancelled() {
-            let snapshot = snapshots.borrow_and_update().clone();
-            for work in self.schedule(&snapshot) {
-                let backend = backend.clone();
-                workers.spawn(run_job(work, backend));
-            }
-            tokio::select! {
-                biased;
-                () = shutdown.cancelled() => break,
-                result = workers.join_next(), if !workers.is_empty() => {
-                    if let Some(Ok((job, outcome))) = result {
-                        self.finish(job, outcome);
-                    }
-                }
-                result = snapshots.changed() => if result.is_err() { break },
-                () = self.0.wake.notified() => {},
-                _ = tick.tick() => {},
-            }
-        }
-        {
-            let mut state = self.0.state.lock().unwrap();
-            state.stopping = true;
-            for entry in state.entries.values_mut() {
-                if !entry.job.state.terminal() {
-                    entry.transition(JobState::Aborted, "aborted-by-system");
-                }
-            }
-        }
-        workers.shutdown().await;
-    }
-
-    fn schedule(&self, snapshot: &RegistrySnapshot) -> Vec<Work> {
-        let mut state = self.0.state.lock().unwrap();
-        let State {
-            entries, printers, ..
-        } = &mut *state;
-        printers.retain(|id, activity| {
-            activity.active_job.is_some() || snapshot.printers.contains_key(id)
-        });
-        let mut ready = Vec::new();
-        for entry in entries.values_mut() {
-            if entry.job.state.terminal() {
-                continue;
-            }
-            let Some(printer) = snapshot.printers.get(&entry.job.printer) else {
-                entry.transition(JobState::Aborted, "aborted-by-system");
-                continue;
-            };
-            match entry.job.state {
-                JobState::Held if !entry.receiving && entry.updated.elapsed() >= HELD_TIMEOUT => {
-                    entry.transition(JobState::Aborted, "aborted-by-system");
-                }
-                JobState::Pending if entry.updated.elapsed() >= QUEUE_TIMEOUT => {
-                    entry.transition(JobState::Aborted, "aborted-by-system");
-                }
-                JobState::Processing
-                    if matches!(printer.status.state, PrinterState::Stopped(_)) =>
-                {
-                    entry.transition(JobState::Aborted, "aborted-by-system");
-                }
-                JobState::Pending
-                    if printer.status.state == PrinterState::Idle
-                        && printers
-                            .get(&printer.id)
-                            .is_none_or(|activity| activity.active_job.is_none()) =>
-                {
-                    entry.transition(JobState::Processing, "job-printing");
-                    printers.insert(
-                        printer.id,
-                        PrinterActivity {
-                            active_job: Some(entry.job.id),
-                            changed_at: entry.updated,
-                        },
-                    );
-                    ready.push(Work {
-                        printer: printer.clone(),
-                        job: entry.job.clone(),
-                        document: entry.document.take().expect("Pending job has a document"),
-                        cancellation: entry.cancellation.clone(),
-                    });
-                }
-                _ => {}
-            }
-        }
-        let expired: Vec<_> = entries
-            .values()
-            .rev()
-            .filter(|entry| {
-                entry.job.state.terminal()
-                    && printers
-                        .get(&entry.job.printer)
-                        .and_then(|activity| activity.active_job)
-                        != Some(entry.job.id)
-            })
-            .skip(MAX_HISTORY)
-            .map(|entry| entry.job.id)
-            .collect();
-        for id in expired {
-            entries.remove(&id);
-        }
-        ready
-    }
-
-    fn finish(&self, job: Job, outcome: io::Result<u32>) {
-        let mut state = self.0.state.lock().unwrap();
-        if let Some(activity) = state.printers.get_mut(&job.printer) {
-            activity.active_job = None;
-            activity.changed_at = Instant::now();
-        }
-        if let Some(entry) = state.entries.get_mut(&job.id)
-            && entry.job.state == JobState::Processing
-        {
-            match outcome {
-                Ok(impressions) => {
-                    entry.job.impressions = Some(impressions);
-                    entry.transition(JobState::Completed, "job-completed-successfully");
-                }
-                Err(error) => {
-                    warn!(job_id = job.id, %error, "Print job failed");
-                    let reason = if error.kind() == io::ErrorKind::InvalidData {
-                        "document-format-error"
-                    } else {
-                        "aborted-by-system"
-                    };
-                    entry.transition(JobState::Aborted, reason);
-                }
-            }
-        }
-    }
 }
 
 impl State {
@@ -484,168 +344,5 @@ impl Entry {
             self.cancellation.cancel();
         }
         info!(job_id = self.job.id, ?state, "Print job state changed");
-    }
-}
-
-struct Work {
-    printer: Printer,
-    job: Job,
-    document: Document,
-    cancellation: CancellationToken,
-}
-
-async fn run_job(mut work: Work, backend: Arc<dyn Backend>) -> (Job, io::Result<u32>) {
-    let operation = async {
-        let selected = if work.document.format == super::TEXT {
-            let pages = text_pages(&mut work.document.file).await?;
-            if work.job.settings.page_ranges.is_empty() {
-                pages
-            } else {
-                work.job
-                    .settings
-                    .page_ranges
-                    .iter()
-                    .filter(|range| *range.start() <= pages)
-                    .map(|range| (*range.end()).min(pages) - range.start() + 1)
-                    .sum()
-            }
-        } else {
-            crate::document::prepare(
-                &mut work.document,
-                &work.job,
-                &work.printer.description.capabilities,
-                &work.cancellation,
-            )
-            .await?
-        };
-        work.document.file.rewind().await?;
-        backend
-            .print(&work.printer, &work.job, &mut work.document)
-            .await?;
-        Ok(selected.saturating_mul(u32::from(work.job.settings.copies)))
-    };
-    let result = tokio::select! {
-        biased;
-        () = work.cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "Print job canceled")),
-        result = tokio::time::timeout(PRINT_TIMEOUT, operation) => {
-            result.unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "Print job timed out")))
-        }
-    };
-    (work.job, result)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::num::{NonZeroU8, NonZeroU16};
-
-    use super::*;
-    use crate::backend::VirtualBackend;
-    use crate::job::TEXT;
-
-    #[tokio::test]
-    async fn serializes_each_printer_and_preserves_cancellation_when_a_worker_exits() {
-        let directory = tempfile::tempdir().unwrap();
-        let jobs = Jobs::new(directory.path());
-        let registry = PrinterRegistry::new(Uuid::new_v4());
-        let mut snapshots = registry.subscribe();
-        let shutdown = CancellationToken::new();
-        let backend =
-            VirtualBackend::new(NonZeroU16::new(300).unwrap(), NonZeroU8::new(2).unwrap());
-        let discovery = registry.discover(&backend, shutdown.clone());
-        tokio::pin!(discovery);
-        tokio::select! {
-            result = &mut discovery => panic!("Discovery ended: {result:?}"),
-            result = snapshots.changed() => result.unwrap(),
-        }
-        let snapshot = snapshots.borrow().clone();
-        let mut ids = snapshot.printers.keys().copied();
-        let first = ids.next().unwrap();
-        let second = ids.next().unwrap();
-        let printer = &snapshot.printers[&first];
-        let initial_status = jobs.printer_status(printer);
-        assert_eq!(initial_status.0, PrinterState::Idle);
-        let owner = JobOwner {
-            address: "127.0.0.1".parse().unwrap(),
-            name: "test".into(),
-        };
-        let mut submitted = Vec::new();
-        for printer in [first, first, second] {
-            let document = jobs
-                .spool(&mut b"page".as_slice(), TEXT.into(), &shutdown)
-                .await
-                .unwrap();
-            submitted.push(
-                jobs.create(
-                    printer,
-                    "Test".into(),
-                    owner.clone(),
-                    PrintSettings {
-                        copies: 1,
-                        page_ranges: Vec::new(),
-                        orientation: None,
-                        media: None,
-                        resolution: None,
-                        color: None,
-                        quality: None,
-                        sides: None,
-                    },
-                    document,
-                )
-                .unwrap(),
-            );
-        }
-        let active = jobs.schedule(&snapshot);
-        let processing_status = jobs.printer_status(printer);
-        assert_eq!(processing_status.0, PrinterState::Processing);
-        assert!(processing_status.1 >= initial_status.1);
-        assert_eq!(
-            active.iter().map(|work| work.job.id).collect::<Vec<_>>(),
-            [submitted[0].id, submitted[2].id]
-        );
-        assert_eq!(
-            jobs.get(first, submitted[1].id).unwrap().state,
-            JobState::Pending
-        );
-        jobs.cancel(first, submitted[0].id, &owner).unwrap();
-        assert!(active[0].cancellation.is_cancelled());
-        assert!(jobs.schedule(&snapshot).is_empty());
-        assert_eq!(jobs.printer_status(printer).1, processing_status.1);
-
-        jobs.finish(active[0].job.clone(), Ok(1));
-        let idle_status = jobs.printer_status(printer);
-        assert_eq!(idle_status.0, PrinterState::Idle);
-        assert!(idle_status.1 >= processing_status.1);
-        let next = jobs.schedule(&snapshot);
-        assert_eq!(
-            next.iter().map(|work| work.job.id).collect::<Vec<_>>(),
-            [submitted[1].id]
-        );
-        assert_eq!(
-            jobs.get(first, submitted[0].id).unwrap().state,
-            JobState::Canceled
-        );
-        let held = jobs
-            .create(
-                first,
-                "Unclosed job".into(),
-                owner,
-                submitted[0].settings.clone(),
-                None,
-            )
-            .unwrap();
-        jobs.0
-            .state
-            .lock()
-            .unwrap()
-            .entries
-            .get_mut(&held.id)
-            .unwrap()
-            .updated -= HELD_TIMEOUT;
-        assert!(jobs.schedule(&snapshot).is_empty());
-        let timed_out = jobs.get(first, held.id).unwrap();
-        assert_eq!(timed_out.state, JobState::Aborted);
-        assert_eq!(timed_out.reason, "aborted-by-system");
-        shutdown.cancel();
-        discovery.await.unwrap();
     }
 }
