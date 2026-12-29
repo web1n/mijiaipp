@@ -145,9 +145,20 @@ pub(crate) fn printer_attributes(
             ]
             .into_iter()
             .chain(supports_orientation.then_some("orientation-requested"))
-            .chain((!capabilities.qualities.is_empty()).then_some("print-quality")),
+            .chain((!capabilities.qualities.is_empty()).then_some("print-quality"))
+            .chain((!capabilities.output_bins.is_empty()).then_some("output-bin")),
         ),
     ];
+    if let Some(default) = capabilities.output_bins.first() {
+        attributes.extend([
+            text("output-bin-default", KEYWORD, default),
+            strings(
+                "output-bin-supported",
+                KEYWORD,
+                capabilities.output_bins.iter().map(String::as_str),
+            ),
+        ]);
+    }
     if let Some(default) = identify_actions.first() {
         attributes.extend([
             text("identify-actions-default", KEYWORD, default),

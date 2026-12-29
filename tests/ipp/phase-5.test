@@ -13,6 +13,7 @@
     ATTR keyword media na_letter_8.5x11in
     ATTR keyword print-color-mode monochrome
     ATTR enum print-quality 4
+    ATTR keyword output-bin auto
     ATTR resolution printer-resolution 300dpi
     ATTR keyword sides one-sided
     FILE $filename
@@ -34,6 +35,7 @@
     EXPECT media WITH-VALUE na_letter_8.5x11in
     EXPECT print-color-mode WITH-VALUE monochrome
     EXPECT print-quality OF-TYPE enum WITH-VALUE 4
+    EXPECT output-bin OF-TYPE keyword WITH-VALUE auto
     EXPECT printer-resolution WITH-VALUE 300dpi
     EXPECT sides WITH-VALUE one-sided
 }
@@ -154,6 +156,7 @@
     EXPECT media WITH-VALUE iso_a4_210x297mm
     EXPECT print-color-mode WITH-VALUE color
     EXPECT print-quality WITH-VALUE 4
+    EXPECT output-bin WITH-VALUE auto
     EXPECT printer-resolution WITH-VALUE 300dpi
     EXPECT sides WITH-VALUE one-sided
 }

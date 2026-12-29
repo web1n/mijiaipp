@@ -155,6 +155,12 @@ pub(super) fn settings(
             })
             .or_else(|| caps.qualities.first())
             .copied(),
+        output_bin: caps
+            .output_bins
+            .iter()
+            .find(|bin| value("output-bin").and_then(|value| value.as_str(KEYWORD)) == Some(bin))
+            .or_else(|| caps.output_bins.first())
+            .cloned(),
         sides: caps
             .sides
             .iter()

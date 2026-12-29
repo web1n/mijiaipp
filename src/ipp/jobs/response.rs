@@ -111,6 +111,9 @@ pub(super) fn job_group(
             .attributes
             .push(number("print-quality", ENUM, quality as i32));
     }
+    if let Some(bin) = &job.settings.output_bin {
+        group.attributes.push(text("output-bin", KEYWORD, bin));
+    }
     if let Some(orientation) = job.settings.orientation {
         group
             .attributes
@@ -156,6 +159,7 @@ pub(super) fn job_group(
                     | "printer-resolution"
                     | "print-color-mode"
                     | "print-quality"
+                    | "output-bin"
                     | "sides"
             ) {
                 "job-template"

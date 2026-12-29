@@ -107,6 +107,7 @@ impl Backend for VirtualBackend {
             resolutions: vec![self.resolution],
             color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
             qualities: vec![PrintQuality::Normal],
+            output_bins: vec!["auto".into()],
             sides: vec![Sides::OneSided],
             document_formats: vec![
                 crate::document::AUTO.into(),

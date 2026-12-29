@@ -54,6 +54,7 @@ async fn serializes_each_printer_and_preserves_cancellation_when_a_worker_exits(
                     resolution: None,
                     color: None,
                     quality: None,
+                    output_bin: None,
                     sides: None,
                 },
                 document,

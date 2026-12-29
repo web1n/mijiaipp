@@ -25,6 +25,8 @@
     EXPECT print-quality-default OF-TYPE enum WITH-VALUE 4
     EXPECT print-quality-supported OF-TYPE enum COUNT 1 WITH-VALUE 4
     EXPECT job-creation-attributes-supported WITH-VALUE print-quality
+    EXPECT output-bin-default OF-TYPE keyword WITH-VALUE auto
+    EXPECT output-bin-supported OF-TYPE keyword COUNT 1 WITH-VALUE auto
     EXPECT printer-resolution-supported OF-TYPE resolution WITH-VALUE 300dpi
     EXPECT document-format-supported WITH-VALUE text/plain
     EXPECT printer-get-attributes-supported WITH-VALUE document-format
@@ -80,7 +82,7 @@
     STATUS successful-ok
     EXPECT !orientation-requested-supported
     EXPECT !orientation-requested-default
-    EXPECT job-creation-attributes-supported WITH-ALL-VALUES /^(copies|page-ranges|media|media-col|printer-resolution|print-color-mode|sides|print-quality)$/
+    EXPECT job-creation-attributes-supported WITH-ALL-VALUES /^(copies|page-ranges|media|media-col|printer-resolution|print-color-mode|sides|print-quality|output-bin)$/
 }
 {
     NAME "Filter requested attributes in IPP 1.1"
@@ -111,6 +113,7 @@
     ATTR integer copies 2
     ATTR keyword print-color-mode monochrome
     ATTR enum print-quality 4
+    ATTR keyword output-bin auto
     ATTR keyword sides one-sided
     ATTR resolution printer-resolution 300dpi
     ATTR collection media-col {
@@ -121,6 +124,19 @@
     }
 
     STATUS successful-ok
+}
+{
+    NAME "Reject an unavailable physical output tray"
+    OPERATION Validate-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR boolean ipp-attribute-fidelity true
+    GROUP job
+    ATTR keyword output-bin tray-2
+    STATUS client-error-attributes-or-values-not-supported
+    EXPECT output-bin IN-GROUP unsupported-attributes-tag WITH-VALUE tray-2
 }
 {
     NAME "Reject high quality when only normal quality is available"

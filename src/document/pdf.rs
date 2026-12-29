@@ -127,6 +127,7 @@ mod tests {
             resolution: None,
             color: None,
             quality: None,
+            output_bin: None,
             sides: None,
         };
         let count = render(

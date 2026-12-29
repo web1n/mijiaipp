@@ -49,6 +49,7 @@ pub struct PrintSettings {
     pub resolution: Option<Resolution>,
     pub color: Option<ColorMode>,
     pub quality: Option<PrintQuality>,
+    pub output_bin: Option<String>,
     pub sides: Option<Sides>,
 }
 

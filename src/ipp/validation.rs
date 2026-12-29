@@ -67,6 +67,7 @@ pub(super) fn validate(
                     | "orientation-requested"
                     | "print-color-mode"
                     | "print-quality"
+                    | "output-bin"
                     | "sides"
             ) {
                 rejected.values = vec![Value::scalar(0x10, [])];
@@ -160,6 +161,10 @@ fn template_supported(attr: &Attribute, capabilities: &PrinterCapabilities) -> b
             .qualities
             .iter()
             .any(|quality| value.as_number(wire::ENUM) == Some(*quality as i32)),
+        "output-bin" => capabilities
+            .output_bins
+            .iter()
+            .any(|bin| value.as_str(KEYWORD) == Some(bin)),
         "sides" => capabilities
             .sides
             .iter()

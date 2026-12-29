@@ -44,6 +44,7 @@ async fn updates_txt_and_withdraws_removed_queue() {
                         }],
                         color_modes: vec![ColorMode::Monochrome],
                         qualities: Vec::new(),
+                        output_bins: Vec::new(),
                         sides: vec![Sides::OneSided],
                         document_formats: vec![crate::document::URF.into()],
                         copies: NonZeroU16::MIN..=NonZeroU16::MIN,

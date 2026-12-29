@@ -340,6 +340,7 @@ fn job_template_description(name: &str) -> bool {
         "printer-resolution-",
         "print-color-mode-",
         "print-quality-",
+        "output-bin-",
         "sides-",
     ]
     .iter()
