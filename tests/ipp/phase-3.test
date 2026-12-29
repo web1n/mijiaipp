@@ -10,7 +10,7 @@
 
     STATUS successful-ok
     EXPECT printer-uri-supported WITH-VALUE $uri
-    EXPECT printer-name OF-TYPE name WITH-VALUE "Virtual Printer"
+    EXPECT printer-name OF-TYPE name WITH-VALUE "RustIPP Virtual Printer"
     EXPECT printer-state OF-TYPE enum WITH-VALUE 3
     EXPECT printer-state-message OF-TYPE text WITH-VALUE "Printer is idle"
     EXPECT printer-is-accepting-jobs OF-TYPE boolean WITH-VALUE true

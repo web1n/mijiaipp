@@ -21,13 +21,13 @@ fn discovers_virtual_printer_and_preserves_its_id_across_starts() {
     let second = list("600");
 
     let id = first
-        .strip_prefix("Virtual Printer\t/ipp/virtual\t300 dpi\t")
+        .strip_prefix("RustIPP Virtual Printer\t/ipp/virtual\t300 dpi\t")
         .unwrap()
         .trim();
     assert!(uuid::Uuid::parse_str(id).is_ok());
     assert_eq!(
         second,
-        format!("Virtual Printer\t/ipp/virtual\t600 dpi\t{id}\n")
+        format!("RustIPP Virtual Printer\t/ipp/virtual\t600 dpi\t{id}\n")
     );
 }
 
@@ -49,8 +49,8 @@ fn discovers_multiple_virtual_printers_with_distinct_paths() {
         })
         .collect();
     assert_eq!(printers.len(), 2);
-    let (primary_path, primary_id) = printers["Virtual Printer"];
-    let (second_path, second_id) = printers["Virtual Printer 2"];
+    let (primary_path, primary_id) = printers["RustIPP Virtual Printer"];
+    let (second_path, second_id) = printers["RustIPP Virtual Printer 2"];
     assert_eq!(primary_path, "/ipp/virtual");
     assert_eq!(second_path, format!("/ipp/virtual/{second_id}"));
     assert_ne!(primary_id, second_id);

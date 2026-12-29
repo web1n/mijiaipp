@@ -89,11 +89,11 @@ impl Backend for VirtualBackend {
         };
         for index in 1..=self.printers.get() {
             let (key, name) = if index == 1 {
-                (DeviceKey::Primary, "Virtual Printer".into())
+                (DeviceKey::Primary, "RustIPP Virtual Printer".into())
             } else {
                 (
                     DeviceKey::Named(index.to_string()),
-                    format!("Virtual Printer {index}"),
+                    format!("RustIPP Virtual Printer {index}"),
                 )
             };
             discovery.publish(DiscoveryEvent::Upsert {
