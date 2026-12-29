@@ -54,6 +54,12 @@ impl Backend for VirtualBackend {
                 margins: Margins::default(),
             },
             Media {
+                key: "na_letter_8.5x11in".into(),
+                width: 21_590,
+                height: 27_940,
+                margins: Margins::default(),
+            },
+            Media {
                 key: "photo-2x3".into(),
                 width: 5_080,
                 height: 7_620,
