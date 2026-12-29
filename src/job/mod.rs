@@ -3,6 +3,7 @@ mod id;
 mod queue;
 
 use std::net::IpAddr;
+use std::ops::RangeInclusive;
 use std::time::Instant;
 
 use tokio_util::sync::CancellationToken;
@@ -42,6 +43,7 @@ pub struct JobOwner {
 #[derive(Clone, Debug)]
 pub struct PrintSettings {
     pub copies: u16,
+    pub page_ranges: Vec<RangeInclusive<u32>>,
     pub media: Option<String>,
     pub resolution: Option<Resolution>,
     pub color: Option<ColorMode>,

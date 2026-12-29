@@ -465,7 +465,18 @@ async fn run_job(mut work: Work, backend: Arc<dyn Backend>) -> (Job, io::Result<
         backend
             .print(&work.printer, &work.job, &mut work.document)
             .await?;
-        Ok(pages.saturating_mul(u32::from(work.job.settings.copies)))
+        let selected = if work.job.settings.page_ranges.is_empty() {
+            pages
+        } else {
+            work.job
+                .settings
+                .page_ranges
+                .iter()
+                .filter(|range| *range.start() <= pages)
+                .map(|range| (*range.end()).min(pages) - range.start() + 1)
+                .sum()
+        };
+        Ok(selected.saturating_mul(u32::from(work.job.settings.copies)))
     };
     let result = tokio::select! {
         biased;
@@ -521,6 +532,7 @@ mod tests {
                     owner.clone(),
                     PrintSettings {
                         copies: 1,
+                        page_ranges: Vec::new(),
                         media: None,
                         resolution: None,
                         color: None,

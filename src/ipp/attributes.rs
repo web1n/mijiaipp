@@ -80,6 +80,7 @@ pub(crate) fn printer_attributes(
             jobs.iter().filter(|job| !job.state.terminal()).count() as i32,
         ),
         number("printer-up-time", INTEGER, uptime),
+        Attribute::new("page-ranges-supported", Value::boolean(true)),
         text("compression-supported", KEYWORD, "none"),
         text("pdl-override-supported", KEYWORD, "not-attempted"),
         Attribute::new(
@@ -107,6 +108,7 @@ pub(crate) fn printer_attributes(
             KEYWORD,
             [
                 "copies",
+                "page-ranges",
                 "media",
                 "media-col",
                 "printer-resolution",

@@ -10,7 +10,9 @@ use crate::printer::{Printer, PrinterCapabilities};
 use super::attributes::{
     color_name, media_collection_matches, media_name, resolution_matches, sides_name, text,
 };
-use super::wire::{Attribute, BOOLEAN, ENUM, Group, INTEGER, JOB, KEYWORD, MIME, NAME, URI, Value};
+use super::wire::{
+    Attribute, BOOLEAN, ENUM, Group, INTEGER, JOB, KEYWORD, MIME, NAME, RANGE, URI, Value,
+};
 use super::{
     BAD_REQUEST, COMPRESSION_UNSUPPORTED, FORMAT_UNSUPPORTED, GET_PRINTER_ATTRIBUTES, NOT_FOUND,
     OK, OPERATION_UNSUPPORTED, OperationResponse, RequestContext, VALIDATE_JOB, attribute,
@@ -369,6 +371,9 @@ fn settings(
             || matches!(value("media-col"), Some(Value::Collection(members)) if media_collection_matches(media, members))
     }).or_else(|| caps.media.first()).map(|media| media.key.clone());
     PrintSettings {
+        page_ranges: attribute(template, "page-ranges")
+            .and_then(|attr| page_ranges(attr).ok())
+            .unwrap_or_default(),
         copies: value("copies")
             .and_then(positive_number)
             .and_then(|n| u16::try_from(n).ok())
@@ -474,6 +479,16 @@ fn job_group(
             job.impressions.unwrap_or(0).try_into().unwrap_or(i32::MAX),
         ),
     ]);
+    if !job.settings.page_ranges.is_empty() {
+        group.attributes.push(Attribute::many(
+            "page-ranges",
+            job.settings.page_ranges.iter().map(|range| {
+                let low = (*range.start() as i32).to_be_bytes();
+                let high = (*range.end() as i32).to_be_bytes();
+                Value::scalar(RANGE, [low, high].concat())
+            }),
+        ));
+    }
     if let Some(bytes) = job.document_bytes {
         group.attributes.push(number(
             "job-k-octets",
@@ -495,7 +510,7 @@ fn job_group(
     }
     if !requested.contains(&"all") {
         group.attributes.retain(|attr| {
-            let shorthand = if attr.name == "copies" {
+            let shorthand = if matches!(attr.name.as_str(), "copies" | "page-ranges") {
                 "job-template"
             } else {
                 "job-description"
@@ -521,4 +536,27 @@ fn seconds(started: Instant, date: Instant) -> i32 {
         .saturating_add(1)
         .try_into()
         .unwrap_or(i32::MAX)
+}
+
+pub(super) fn page_ranges(
+    attribute: &Attribute,
+) -> Result<Vec<std::ops::RangeInclusive<u32>>, u16> {
+    let mut last = 0;
+    attribute
+        .values
+        .iter()
+        .map(|value| {
+            let bytes = value
+                .bytes(RANGE)
+                .filter(|bytes| bytes.len() == 8)
+                .ok_or(BAD_REQUEST)?;
+            let start = i32::from_be_bytes(bytes[..4].try_into().unwrap());
+            let end = i32::from_be_bytes(bytes[4..].try_into().unwrap());
+            if start <= last || end < start {
+                return Err(BAD_REQUEST);
+            }
+            last = end;
+            Ok(start as u32..=end as u32)
+        })
+        .collect()
 }

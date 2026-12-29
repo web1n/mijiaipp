@@ -273,6 +273,7 @@ fn unique_names(attributes: &[Attribute]) -> bool {
 fn job_template_description(name: &str) -> bool {
     [
         "copies-",
+        "page-ranges-",
         "media-",
         "printer-resolution-",
         "print-color-mode-",
@@ -301,6 +302,9 @@ fn validate(
     template: &[Attribute],
     capabilities: &PrinterCapabilities,
 ) -> Result<OperationResponse, u16> {
+    if let Some(ranges) = attribute(template, "page-ranges") {
+        jobs::page_ranges(ranges)?;
+    }
     let strict = match attribute(operation, "ipp-attribute-fidelity") {
         Some(attr) => match attr.single().and_then(|value| value.bytes(BOOLEAN)) {
             Some([0]) => false,
@@ -362,6 +366,9 @@ fn validate(
 }
 
 fn template_supported(attr: &Attribute, capabilities: &PrinterCapabilities) -> bool {
+    if attr.name == "page-ranges" {
+        return true;
+    }
     let Some(value) = attr.single() else {
         return false;
     };
