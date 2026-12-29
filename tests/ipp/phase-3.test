@@ -29,12 +29,25 @@
     EXPECT output-bin-supported OF-TYPE keyword COUNT 1 WITH-VALUE auto
     EXPECT printer-resolution-supported OF-TYPE resolution WITH-VALUE 300dpi
     EXPECT document-format-supported WITH-VALUE text/plain
+    EXPECT document-password-supported OF-TYPE integer WITH-VALUE 0
     EXPECT printer-get-attributes-supported WITH-VALUE document-format
     EXPECT printer-icons OF-TYPE uri COUNT 3 WITH-ALL-VALUES /^http:\/\/.*\/icons\/printer-(48|128|512)\.png$/
     EXPECT job-ids-supported OF-TYPE boolean WITH-VALUE true
     EXPECT multiple-operation-time-out-action OF-TYPE keyword WITH-VALUE abort-job
     EXPECT preferred-attributes-supported OF-TYPE boolean WITH-VALUE false
     EXPECT orientation-requested-supported
+}
+{
+    NAME "Reject a document password without returning the value"
+    OPERATION Validate-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR mimeMediaType document-format application/pdf
+    ATTR octetString document-password "example password"
+    STATUS client-error-attributes-or-values-not-supported
+    EXPECT document-password OF-TYPE unsupported IN-GROUP unsupported-attributes-tag
 }
 {
     NAME "Identify the printer using the default display action"

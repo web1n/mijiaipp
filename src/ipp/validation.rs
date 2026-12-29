@@ -70,7 +70,7 @@ pub(super) fn validate(
                     | "output-bin"
                     | "sides"
             ) {
-                rejected.values = vec![Value::scalar(0x10, [])];
+                rejected.values = vec![Value::scalar(wire::UNSUPPORTED_VALUE, [])];
             }
             unsupported_values.push(rejected);
         }

@@ -207,6 +207,13 @@ pub(crate) fn printer_attributes(
     if capabilities
         .document_formats
         .iter()
+        .any(|format| format == crate::document::PDF)
+    {
+        attributes.push(number("document-password-supported", INTEGER, 0));
+    }
+    if capabilities
+        .document_formats
+        .iter()
         .any(|format| format == crate::document::PWG_RASTER)
     {
         attributes.extend([

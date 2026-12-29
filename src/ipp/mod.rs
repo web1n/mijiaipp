@@ -167,6 +167,19 @@ async fn handle(
     let printer = context.printer.ok_or(NOT_FOUND)?;
     let authority = context.authority;
     let target = jobs::target(request.code, operation, context)?;
+    if matches!(
+        request.code,
+        VALIDATE_JOB | jobs::PRINT_JOB | jobs::SEND_DOCUMENT
+    ) && attribute(operation, "document-password").is_some()
+    {
+        return Ok(unsupported(
+            ATTRIBUTES_UNSUPPORTED,
+            [Attribute::new(
+                "document-password",
+                Value::scalar(wire::UNSUPPORTED_VALUE, []),
+            )],
+        ));
+    }
     if let Some(id) = target {
         return jobs::job_operation(request.code, operation, printer, context, id, document).await;
     }
