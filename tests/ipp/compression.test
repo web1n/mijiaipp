@@ -1,0 +1,105 @@
+{
+    NAME "Publish supported document compression algorithms"
+    OPERATION Get-Printer-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR keyword requested-attributes compression-supported
+    STATUS successful-ok
+    EXPECT compression-supported WITH-VALUE gzip
+    EXPECT compression-supported WITH-VALUE deflate
+}
+{
+    NAME "Report compression failure before unsupported template values"
+    OPERATION Print-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR keyword compression gzip
+    ATTR mimeMediaType document-format text/plain
+    ATTR boolean ipp-attribute-fidelity true
+    GROUP job
+    ATTR integer copies 0
+    FILE $filename
+    STATUS client-error-compression-error
+}
+{
+    NAME "Submit a gzip document for automatic format detection"
+    OPERATION Print-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR keyword compression gzip
+    TRANSFER chunked
+    COMPRESSION gzip
+    FILE $filename
+    STATUS successful-ok
+    EXPECT job-id DEFINE-VALUE gzip-id
+}
+{
+    NAME "Complete two gzip document pages"
+    OPERATION Get-Job-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $gzip-id
+    STATUS successful-ok
+    EXPECT job-state WITH-VALUE 9 REPEAT-NO-MATCH REPEAT-LIMIT 10
+    EXPECT job-impressions-completed WITH-VALUE 2
+}
+{
+    NAME "Create a job for a deflate document"
+    OPERATION Create-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    STATUS successful-ok
+    EXPECT job-id DEFINE-VALUE deflate-id
+}
+{
+    NAME "Reject an uncompressed document marked deflate"
+    OPERATION Send-Document
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $deflate-id
+    ATTR mimeMediaType document-format text/plain
+    ATTR keyword compression deflate
+    ATTR boolean last-document true
+    FILE $filename
+    STATUS client-error-compression-error
+}
+{
+    NAME "Retry Send-Document with a valid deflate stream"
+    OPERATION Send-Document
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $deflate-id
+    ATTR mimeMediaType document-format text/plain
+    ATTR keyword compression deflate
+    ATTR boolean last-document true
+    TRANSFER chunked
+    COMPRESSION deflate
+    FILE $filename
+    STATUS successful-ok
+}
+{
+    NAME "Complete two deflate document pages"
+    OPERATION Get-Job-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $deflate-id
+    STATUS successful-ok
+    EXPECT job-state WITH-VALUE 9 REPEAT-NO-MATCH REPEAT-LIMIT 10
+    EXPECT job-impressions-completed WITH-VALUE 2
+}

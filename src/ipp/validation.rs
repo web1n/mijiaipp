@@ -1,4 +1,5 @@
 use super::media::{media_collection_matches, media_name};
+use crate::job::Compression;
 use crate::printer::PrinterCapabilities;
 
 use super::attributes::{color_name, resolution_matches, sides_name};
@@ -26,11 +27,8 @@ pub(super) fn validate(
         },
         None => false,
     };
-    if let Some(compression) = attribute(operation, "compression") {
-        let value = required_string(compression, "compression", KEYWORD)?;
-        if value != "none" {
-            return Ok(unsupported(COMPRESSION_UNSUPPORTED, [compression.clone()]));
-        }
+    if let Err(code) = compression(operation) {
+        return compression_error(operation, code);
     }
 
     if let (Some(media), Some(media_col)) = (
@@ -86,6 +84,30 @@ pub(super) fn validate(
         };
         Ok(unsupported(status, unsupported_values))
     }
+}
+
+pub(super) fn compression(operation: &[Attribute]) -> Result<Compression, u16> {
+    let Some(attr) = attribute(operation, "compression") else {
+        return Ok(Compression::None);
+    };
+    let name = required_string(attr, "compression", KEYWORD)?;
+    Compression::SUPPORTED
+        .into_iter()
+        .find(|(keyword, _)| *keyword == name)
+        .map(|(_, compression)| compression)
+        .ok_or(COMPRESSION_UNSUPPORTED)
+}
+
+pub(super) fn compression_error(
+    operation: &[Attribute],
+    code: u16,
+) -> Result<OperationResponse, u16> {
+    if code == COMPRESSION_UNSUPPORTED
+        && let Some(attr) = attribute(operation, "compression")
+    {
+        return Ok(unsupported(code, [attr.clone()]));
+    }
+    Err(code)
 }
 
 pub(super) fn supports_orientation(

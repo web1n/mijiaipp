@@ -33,7 +33,12 @@ async fn serializes_each_printer_and_preserves_cancellation_when_a_worker_exits(
     let mut submitted = Vec::new();
     for printer in [first, first, second] {
         let document = jobs
-            .spool(&mut b"page".as_slice(), TEXT.into(), &shutdown)
+            .spool(
+                &mut b"page".as_slice(),
+                TEXT.into(),
+                &shutdown,
+                Compression::None,
+            )
             .await
             .unwrap();
         submitted.push(

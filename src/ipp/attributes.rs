@@ -10,7 +10,7 @@ use super::wire::{
     Attribute, CHARSET, DATE_TIME, ENUM, INTEGER, KEYWORD, LANGUAGE, MIME, NAME, NO_VALUE, RANGE,
     RESOLUTION, TEXT, URI, Value,
 };
-use crate::job::Orientation;
+use crate::job::{Compression, Orientation};
 
 pub(crate) fn printer_attributes(
     printer: &Printer,
@@ -105,7 +105,11 @@ pub(crate) fn printer_attributes(
         number("printer-up-time", INTEGER, uptime),
         date_time("printer-current-time", Some(OffsetDateTime::now_utc())),
         Attribute::new("page-ranges-supported", Value::boolean(true)),
-        text("compression-supported", KEYWORD, "none"),
+        strings(
+            "compression-supported",
+            KEYWORD,
+            Compression::SUPPORTED.map(|(keyword, _)| keyword),
+        ),
         text("pdl-override-supported", KEYWORD, "not-attempted"),
         Attribute::new(
             "color-supported",

@@ -5,7 +5,7 @@ use tokio::io::AsyncRead;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use crate::job::{JobState, QueueError, UploadError};
+use crate::job::{Compression, JobState, QueueError, UploadError};
 use crate::printer::Printer;
 
 use self::request::{
@@ -13,11 +13,12 @@ use self::request::{
     settings,
 };
 use self::response::{job_group, submission_group};
+use super::validation::{compression, compression_error};
 use super::wire::{Attribute, ENUM, KEYWORD, NAME, Value};
 use super::{
-    BAD_REQUEST, COMPRESSION_UNSUPPORTED, CONFLICTING_ATTRIBUTES, FORMAT_UNSUPPORTED,
-    GET_PRINTER_ATTRIBUTES, NOT_FOUND, OK, OPERATION_UNSUPPORTED, OperationResponse,
-    RequestContext, VALIDATE_JOB, attribute, required_string, target_uri, unsupported, validate,
+    BAD_REQUEST, CONFLICTING_ATTRIBUTES, FORMAT_UNSUPPORTED, GET_PRINTER_ATTRIBUTES, NOT_FOUND, OK,
+    OPERATION_UNSUPPORTED, OperationResponse, RequestContext, VALIDATE_JOB, attribute, target_uri,
+    unsupported, validate,
 };
 
 pub const PRINT_JOB: u16 = 0x0002;
@@ -45,6 +46,7 @@ pub const OPERATIONS: [u16; 10] = [
 const FORBIDDEN: u16 = 0x0401;
 const NOT_POSSIBLE: u16 = 0x0404;
 const TOO_LARGE: u16 = 0x0408;
+const COMPRESSION_ERROR: u16 = 0x0410;
 const INTERNAL_ERROR: u16 = 0x0500;
 const NOT_ACCEPTING_JOBS: u16 = 0x0506;
 const BUSY: u16 = 0x0507;
@@ -119,9 +121,14 @@ pub(super) async fn printer_operation(
             let selected = (code == PRINT_JOB)
                 .then(|| format(operation, capabilities))
                 .transpose()?;
+            let compression = match compression(operation) {
+                Ok(compression) => compression,
+                Err(code) => return compression_error(operation, code),
+            };
             let (status, groups) =
                 validate(operation, template, capabilities, selected.as_deref())?;
-            if status >= 0x0400 {
+            if status >= 0x0400 && (selected.is_none() || matches!(compression, Compression::None))
+            {
                 return Ok((status, groups));
             }
             let name = optional_string(operation, "job-name", NAME, 255)?
@@ -131,7 +138,7 @@ pub(super) async fn printer_operation(
                 Some(
                     context
                         .jobs
-                        .spool(document, format, &CancellationToken::new())
+                        .spool(document, format, &CancellationToken::new(), compression)
                         .await
                         .map_err(upload_error)?
                         .ok_or(BAD_REQUEST)?,
@@ -283,11 +290,10 @@ pub(super) async fn job_operation(
         }
         SEND_DOCUMENT => {
             let last = boolean(operation, "last-document")?.ok_or(BAD_REQUEST)?;
-            if let Some(compression) = attribute(operation, "compression")
-                && required_string(compression, "compression", KEYWORD)? != "none"
-            {
-                return Ok(unsupported(COMPRESSION_UNSUPPORTED, [compression.clone()]));
-            }
+            let compression = match compression(operation) {
+                Ok(compression) => compression,
+                Err(code) => return compression_error(operation, code),
+            };
             let format = match format(operation, &printer.description.capabilities) {
                 Err(FORMAT_UNSUPPORTED) if attribute(operation, "document-format").is_some() => {
                     return Ok(unsupported(
@@ -301,7 +307,7 @@ pub(super) async fn job_operation(
                 .begin_upload(printer.id, id, &owner)
                 .map_err(queue_error)?;
             let document = jobs
-                .spool(document, format, &upload.cancellation)
+                .spool(document, format, &upload.cancellation, compression)
                 .await
                 .map_err(upload_error)?;
             if let Some(document) = &document
@@ -356,6 +362,7 @@ fn upload_error(error: UploadError) -> u16 {
         UploadError::Busy => BUSY,
         UploadError::Canceled => JOB_CANCELED,
         UploadError::UnknownFormat => FORMAT_UNSUPPORTED,
+        UploadError::Compression => COMPRESSION_ERROR,
         UploadError::Io(error) => {
             warn!(%error, "Unable to spool document");
             INTERNAL_ERROR

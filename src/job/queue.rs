@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 use uuid::Uuid;
 
-use super::document::{UploadError, spool};
+use super::document::{Compression, UploadError, spool};
 use super::id::JobIds;
 use super::{Document, Job, JobOwner, JobState, PrintSettings, Upload};
 use crate::printer::{Printer, PrinterState};
@@ -83,6 +83,7 @@ impl Jobs {
         reader: &mut (impl AsyncRead + Unpin),
         format: String,
         cancellation: &CancellationToken,
+        compression: Compression,
     ) -> Result<Option<Document>, UploadError> {
         spool(
             &self.0.directory,
@@ -90,6 +91,7 @@ impl Jobs {
             reader,
             format,
             cancellation,
+            compression,
         )
         .await
     }

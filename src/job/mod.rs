@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::printer::{ColorMode, PrintQuality, Resolution, Sides};
 
+pub(crate) use document::{Compression, UploadError, text_pages};
 pub use document::{Document, TEXT};
-pub(crate) use document::{UploadError, text_pages};
 pub use queue::Jobs;
 pub(crate) const HELD_TIMEOUT_SECS: u64 = 60;
 pub(crate) use queue::QueueError;
