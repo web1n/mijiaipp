@@ -9,8 +9,9 @@ pub(super) struct Advertisement {
 }
 
 impl Advertisement {
-    pub fn new(printer: &Printer, instance: String, suffix: u32) -> Self {
+    pub fn new(printer: &Printer, instance: String, suffix: u32, port: u16) -> Self {
         let capabilities = &printer.description.capabilities;
+        let hostname = format!("rustipp-{}.local", printer.id.simple());
         let mut pdl = String::new();
         for format in &capabilities.document_formats {
             if format == "application/octet-stream" || format.is_empty() {
@@ -27,6 +28,7 @@ impl Advertisement {
         let mut txt = vec![
             ("rp", printer.resource_path.trim_start_matches('/').into()),
             ("txtvers", "1".into()),
+            ("adminurl", format!("http://{hostname}:{port}/about")),
             ("UUID", printer.id.to_string()),
             (
                 "ty",
@@ -54,7 +56,7 @@ impl Advertisement {
         Self {
             instance,
             suffix,
-            hostname: format!("rustipp-{}.local.", printer.id.simple()),
+            hostname: format!("{hostname}."),
             txt,
         }
     }

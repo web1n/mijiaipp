@@ -111,7 +111,10 @@ impl Publisher {
             loop {
                 let name = advertisement::instance_name(&printer.description.name, suffix);
                 if occupied.insert(name.to_lowercase()) {
-                    plan.insert(printer.id, Advertisement::new(printer, name, suffix));
+                    plan.insert(
+                        printer.id,
+                        Advertisement::new(printer, name, suffix, self.listener.port()),
+                    );
                     break;
                 }
                 suffix += 1;
