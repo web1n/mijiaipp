@@ -227,7 +227,7 @@ pub(super) async fn printer_operation(
                         }
                 })
                 .take(limit as usize)
-                .map(|job| job_group(job, context, &requested))
+                .map(|job| job_group(job, capabilities, context, &requested))
                 .filter(|group| !group.attributes.is_empty())
                 .collect();
             Ok((OK, groups))
@@ -260,7 +260,12 @@ pub(super) async fn job_operation(
     match code {
         GET_JOB_ATTRIBUTES => {
             let job = jobs.get(printer.id, id).map_err(queue_error)?;
-            let group = job_group(&job, context, &requested(operation, &["all"])?);
+            let group = job_group(
+                &job,
+                &printer.description.capabilities,
+                context,
+                &requested(operation, &["all"])?,
+            );
             Ok((
                 OK,
                 (!group.attributes.is_empty())
@@ -434,7 +439,7 @@ fn settings(
     let media = caps.media.iter().find(|media| {
         value("media").and_then(|v| v.as_str(KEYWORD)) == Some(media_name(&media.key))
             || matches!(value("media-col"), Some(Value::Collection(members)) if media_collection_matches(media, members))
-    }).or_else(|| caps.media.first()).map(|media| media.key.clone());
+    }).map(|media| media.key.clone());
     PrintSettings {
         orientation: value("orientation-requested")
             .and_then(|value| value.as_number(ENUM))
@@ -451,7 +456,6 @@ fn settings(
             .resolutions
             .iter()
             .find(|dpi| value("printer-resolution").is_some_and(|v| resolution_matches(**dpi, v)))
-            .or_else(|| caps.resolutions.first())
             .copied(),
         color: caps
             .color_modes
@@ -530,7 +534,12 @@ fn submission_group(job: &Job, context: &RequestContext<'_>) -> Group {
     }
 }
 
-fn job_group(job: &Job, context: &RequestContext<'_>, requested: &[&str]) -> Group {
+fn job_group(
+    job: &Job,
+    capabilities: &PrinterCapabilities,
+    context: &RequestContext<'_>,
+    requested: &[&str],
+) -> Group {
     let mut group = submission_group(job, context);
     group.attributes.extend([
         text("job-printer-uri", URI, &context.printer_uri()),
@@ -567,12 +576,21 @@ fn job_group(job: &Job, context: &RequestContext<'_>, requested: &[&str]) -> Gro
             job.impressions.unwrap_or(0).try_into().unwrap_or(i32::MAX),
         ),
     ]);
-    if let Some(media) = &job.settings.media {
+    if let Some(media) = job
+        .settings
+        .media
+        .as_deref()
+        .or_else(|| capabilities.media.first().map(|media| media.key.as_str()))
+    {
         group
             .attributes
             .push(text("media", KEYWORD, media_name(media)));
     }
-    if let Some(dpi) = job.settings.resolution {
+    if let Some(dpi) = job
+        .settings
+        .resolution
+        .or_else(|| capabilities.resolutions.first().copied())
+    {
         group
             .attributes
             .push(Attribute::new("printer-resolution", resolution(dpi)));
