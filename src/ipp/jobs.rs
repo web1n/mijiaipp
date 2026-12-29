@@ -119,7 +119,7 @@ pub(super) async fn printer_operation(
             let selected = (code == PRINT_JOB)
                 .then(|| format(operation, capabilities))
                 .transpose()?;
-            let (status, mut groups) =
+            let (status, groups) =
                 validate(operation, template, capabilities, selected.as_deref())?;
             if status >= 0x0400 {
                 return Ok((status, groups));
@@ -127,7 +127,6 @@ pub(super) async fn printer_operation(
             let name = optional_string(operation, "job-name", NAME, 255)?
                 .unwrap_or("Untitled")
                 .to_owned();
-            let settings = settings(template, capabilities, &groups);
             let document = if let Some(format) = selected {
                 Some(
                     context
@@ -140,6 +139,20 @@ pub(super) async fn printer_operation(
             } else {
                 None
             };
+            let (status, mut groups) = if let Some(document) = &document
+                && document.supplied_format == crate::document::AUTO
+            {
+                if !capabilities.document_formats.contains(&document.format) {
+                    return Err(FORMAT_UNSUPPORTED);
+                }
+                validate(operation, template, capabilities, Some(&document.format))?
+            } else {
+                (status, groups)
+            };
+            if status >= 0x0400 {
+                return Ok((status, groups));
+            }
+            let settings = settings(template, capabilities, &groups);
             let job = context
                 .jobs
                 .create(printer.id, name, owner, settings, document)
@@ -271,6 +284,15 @@ pub(super) async fn job_operation(
                 .spool(document, format, &upload.cancellation)
                 .await
                 .map_err(upload_error)?;
+            if let Some(document) = &document
+                && !printer
+                    .description
+                    .capabilities
+                    .document_formats
+                    .contains(&document.format)
+            {
+                return Err(FORMAT_UNSUPPORTED);
+            }
             if let Some(document) = &document
                 && let Some(orientation) = jobs
                     .get(printer.id, id)
@@ -439,6 +461,7 @@ fn upload_error(error: UploadError) -> u16 {
         UploadError::TooLarge => TOO_LARGE,
         UploadError::Busy => BUSY,
         UploadError::Canceled => JOB_CANCELED,
+        UploadError::UnknownFormat => FORMAT_UNSUPPORTED,
         UploadError::Io(error) => {
             warn!(%error, "Unable to spool document");
             INTERNAL_ERROR

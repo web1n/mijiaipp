@@ -133,7 +133,9 @@ impl Jobs {
             completed: None,
             impressions: None,
             document_bytes: document.as_ref().map(|document| document.bytes),
-            document_format: document.as_ref().map(|document| document.format.clone()),
+            document_format: document
+                .as_ref()
+                .map(|document| document.supplied_format.clone()),
         };
         state.entries.insert(
             id,
@@ -197,7 +199,7 @@ impl Jobs {
                 return Err(QueueError::MultipleDocuments);
             }
             entry.job.document_bytes = Some(document.bytes);
-            entry.job.document_format = Some(document.format.clone());
+            entry.job.document_format = Some(document.supplied_format.clone());
             entry.document = Some(document);
         } else if !last {
             return Err(QueueError::NotPossible);

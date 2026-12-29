@@ -344,7 +344,8 @@ fn validate(
     let accepts_orientation = match attribute(operation, "document-format")
         .and_then(Attribute::single)
         .and_then(|value| value.as_str(MIME))
-        .or(default_format)
+        .filter(|&format| format != crate::document::AUTO)
+        .or(default_format.filter(|&format| format != crate::document::AUTO))
     {
         Some(format) => crate::document::supports_orientation(format),
         None => capabilities

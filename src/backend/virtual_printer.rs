@@ -71,6 +71,7 @@ impl Backend for VirtualBackend {
             color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
             sides: vec![Sides::OneSided],
             document_formats: vec![
+                crate::document::AUTO.into(),
                 TEXT.into(),
                 crate::document::PDF.into(),
                 crate::document::JPEG.into(),

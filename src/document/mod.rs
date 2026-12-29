@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::job::{Document, Job, Orientation, PrintSettings};
 use crate::printer::{ColorMode, Media, PrinterCapabilities, Resolution};
 
+pub(crate) const AUTO: &str = "application/octet-stream";
 pub(crate) const JPEG: &str = "image/jpeg";
 pub(crate) const PDF: &str = pdf::FORMAT;
 pub(crate) const URF: &str = "image/urf";
@@ -202,6 +203,29 @@ fn check_canceled(token: &CancellationToken) -> io::Result<()> {
 
 fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+pub(crate) fn detect_format(prefix: &[u8]) -> Option<&'static str> {
+    if prefix.starts_with(b"RaS2") {
+        Some(PWG_RASTER)
+    } else if prefix.starts_with(b"UNIRAST\0") {
+        Some(URF)
+    } else if prefix.starts_with(b"\xff\xd8\xff") {
+        Some(JPEG)
+    } else if prefix.windows(5).any(|window| window == b"%PDF-") {
+        Some(PDF)
+    } else if !prefix.is_empty()
+        && std::str::from_utf8(prefix)
+            .err()
+            .is_none_or(|error| error.error_len().is_none())
+        && prefix
+            .iter()
+            .all(|&byte| byte >= 0x20 || matches!(byte, b'\n' | b'\r' | b'\t' | b'\x0c'))
+    {
+        Some(crate::job::TEXT)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn supports_orientation(format: &str) -> bool {

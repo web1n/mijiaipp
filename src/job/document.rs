@@ -16,10 +16,12 @@ pub(crate) enum UploadError {
     Busy,
     TooLarge,
     Canceled,
+    UnknownFormat,
 }
 
 pub struct Document {
     pub format: String,
+    pub(crate) supplied_format: String,
     pub bytes: u64,
     pub(crate) file: File,
     _permit: OwnedSemaphorePermit,
@@ -58,8 +60,21 @@ pub(crate) async fn spool(
     }
     file.flush().await.map_err(UploadError::Io)?;
     file.rewind().await.map_err(UploadError::Io)?;
+    let detected = if format == crate::document::AUTO {
+        let length = (bytes as usize).min(1024);
+        file.read_exact(&mut first[..length])
+            .await
+            .map_err(UploadError::Io)?;
+        file.rewind().await.map_err(UploadError::Io)?;
+        crate::document::detect_format(&first[..length])
+            .ok_or(UploadError::UnknownFormat)?
+            .to_owned()
+    } else {
+        format.clone()
+    };
     Ok(Some(Document {
-        format,
+        format: detected,
+        supplied_format: format,
         bytes,
         file,
         _permit: permit,
