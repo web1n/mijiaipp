@@ -18,8 +18,8 @@ use crate::job::Jobs;
 use crate::printer::{Printer, PrinterCapabilities};
 
 use attributes::{
-    color_name, media_collection_matches, media_name, printer_attributes, resolution_matches,
-    sides_name, text,
+    color_name, date_time, media_collection_matches, media_name, printer_attributes,
+    resolution_matches, sides_name, text,
 };
 use wire::{
     Attribute, BOOLEAN, CHARSET, Group, Header, INTEGER, JOB, KEYWORD, LANGUAGE, MIME, OPERATION,
@@ -61,8 +61,21 @@ impl RequestContext<'_> {
     }
 
     fn wall_time(&self, instant: Instant) -> Option<OffsetDateTime> {
-        let elapsed = instant.saturating_duration_since(self.started);
-        self.started_utc.checked_add(elapsed.try_into().ok()?)
+        if let Some(elapsed) = instant.checked_duration_since(self.started) {
+            self.started_utc.checked_add(elapsed.try_into().ok()?)
+        } else {
+            self.started_utc
+                .checked_sub(self.started.duration_since(instant).try_into().ok()?)
+        }
+    }
+
+    fn uptime_at(&self, instant: Instant) -> i32 {
+        instant
+            .saturating_duration_since(self.started)
+            .as_secs()
+            .saturating_add(1)
+            .try_into()
+            .unwrap_or(i32::MAX)
     }
 }
 
@@ -188,16 +201,20 @@ async fn handle(
     let mut attributes = printer_attributes(
         printer,
         &context.printer_uri(),
-        context
-            .started
-            .elapsed()
-            .as_secs()
-            .saturating_add(1)
-            .try_into()
-            .unwrap_or(i32::MAX),
+        context.uptime_at(Instant::now()),
         &context.jobs.list(printer.id),
         supports_orientation(capabilities, document_format),
     );
+    attributes.extend([
+        Attribute::new(
+            "printer-config-change-time",
+            Value::number(INTEGER, context.uptime_at(printer.configured_at)),
+        ),
+        date_time(
+            "printer-config-change-date-time",
+            context.wall_time(printer.configured_at),
+        ),
+    ]);
     attributes.push(text(
         "printer-more-info",
         URI,

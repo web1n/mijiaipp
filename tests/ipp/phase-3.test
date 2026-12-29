@@ -12,6 +12,8 @@
     EXPECT printer-uri-supported WITH-VALUE $uri
     EXPECT printer-name OF-TYPE name WITH-VALUE "RustIPP Virtual Printer"
     EXPECT printer-state OF-TYPE enum WITH-VALUE 3
+    EXPECT printer-config-change-time OF-TYPE integer WITH-VALUE >0
+    EXPECT printer-config-change-date-time OF-TYPE dateTime
     EXPECT printer-state-message OF-TYPE text WITH-VALUE "Printer is idle"
     EXPECT printer-is-accepting-jobs OF-TYPE boolean WITH-VALUE true
     EXPECT operations-supported OF-TYPE enum COUNT 10

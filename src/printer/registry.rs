@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -83,6 +84,10 @@ impl PrinterRegistry {
                     description,
                     status,
                 } => {
+                    let previous = snapshot.printers.get(&id);
+                    let configured_at = previous
+                        .filter(|printer| printer.description == description)
+                        .map_or_else(Instant::now, |printer| printer.configured_at);
                     let queue_name = match &key {
                         DeviceKey::Primary => backend.into(),
                         DeviceKey::Named(_) => format!("{backend}/{id}"),
@@ -94,9 +99,10 @@ impl PrinterRegistry {
                         resource_path: format!("/ipp/{queue_name}"),
                         discovery_path: format!("/ipp/print/{queue_name}"),
                         description,
+                        configured_at,
                         status,
                     };
-                    if snapshot.printers.get(&id) == Some(&printer) {
+                    if previous == Some(&printer) {
                         return false;
                     }
                     Arc::make_mut(snapshot).printers.insert(id, printer);
@@ -209,6 +215,16 @@ mod tests {
             snapshots.borrow().printers[&first.id].status,
             PrinterStatus::offline()
         );
+        assert_eq!(
+            snapshots.borrow().printers[&first.id].configured_at,
+            first.configured_at
+        );
+
+        registry.apply("example", device("Initial", DeviceKey::Primary));
+        assert_eq!(
+            snapshots.borrow().printers[&first.id].configured_at,
+            first.configured_at
+        );
 
         let mut renamed = device("Renamed", DeviceKey::Primary);
         if let DiscoveryEvent::Upsert { description, .. } = &mut renamed {
@@ -222,6 +238,7 @@ mod tests {
             assert_eq!(printer.description.capabilities.copies.end().get(), 2);
             assert_eq!(printer.status.state, PrinterState::Idle);
             assert_eq!(printer.resource_path, first.resource_path);
+            assert!(printer.configured_at >= first.configured_at);
         }
 
         registry.apply(
@@ -237,7 +254,7 @@ mod tests {
             snapshots.borrow().printers[&first.id].resource_path,
             first.resource_path
         );
-        assert_eq!(snapshots.borrow().revision, 5);
+        assert_eq!(snapshots.borrow().revision, 6);
     }
 
     #[test]

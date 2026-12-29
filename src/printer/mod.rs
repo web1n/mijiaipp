@@ -3,6 +3,7 @@ mod registry;
 
 use std::num::NonZeroU16;
 use std::ops::RangeInclusive;
+use std::time::Instant;
 
 use uuid::Uuid;
 
@@ -19,6 +20,7 @@ pub struct Printer {
     pub resource_path: String,
     pub(crate) discovery_path: String,
     pub description: PrinterDescription,
+    pub(crate) configured_at: Instant,
     pub status: PrinterStatus,
 }
 
