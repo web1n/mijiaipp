@@ -1,3 +1,6 @@
+mod pdf;
+mod pwg;
+
 use std::io::{self, BufReader};
 
 use image::codecs::jpeg::JpegDecoder;
@@ -10,6 +13,7 @@ use crate::job::{Document, Job, Orientation, PrintSettings};
 use crate::printer::{ColorMode, Media, PrinterCapabilities, Resolution};
 
 pub(crate) const JPEG: &str = "image/jpeg";
+pub(crate) const PDF: &str = pdf::FORMAT;
 pub(crate) const PWG_RASTER: &str = pwg::FORMAT;
 pub(crate) const PWG_RASTER_TYPES: [&str; 4] = pwg::TYPES;
 const MAX_PIXELS: u64 = 40_000_000;
@@ -61,6 +65,13 @@ fn render(
 ) -> io::Result<u32> {
     check_canceled(cancellation)?;
     match format {
+        PDF => pdf::render(
+            input,
+            settings,
+            target_size(settings, capabilities)?,
+            cancellation,
+            emit,
+        ),
         PWG_RASTER => pwg::render(input, settings, capabilities, cancellation, emit),
         JPEG => {
             let source = decode_jpeg(input)?;
@@ -192,7 +203,7 @@ fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Er
 }
 
 pub(crate) fn supports_orientation(format: &str) -> bool {
-    format == JPEG
+    matches!(format, JPEG | PDF)
 }
 
 #[cfg(test)]
@@ -263,4 +274,3 @@ mod tests {
         assert!(decode_jpeg(Cursor::new(b"not a jpeg")).is_err());
     }
 }
-mod pwg;

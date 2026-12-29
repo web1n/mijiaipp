@@ -72,6 +72,7 @@ impl Backend for VirtualBackend {
             sides: vec![Sides::OneSided],
             document_formats: vec![
                 TEXT.into(),
+                crate::document::PDF.into(),
                 crate::document::JPEG.into(),
                 crate::document::PWG_RASTER.into(),
             ],

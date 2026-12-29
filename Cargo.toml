@@ -20,3 +20,4 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 mdns-sd = { version = "0.21", default-features = false, features = ["async"] }
 futures-util = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+hayro = "0.10"

@@ -85,13 +85,13 @@
     EXPECT sides IN-GROUP unsupported-attributes-tag WITH-VALUE two-sided-long-edge
 }
 {
-    NAME "Reject document formats pending document processing"
+    NAME "Reject unsupported PostScript documents"
     OPERATION Validate-Job
     GROUP operation-attributes-tag
     ATTR charset attributes-charset utf-8
     ATTR naturalLanguage attributes-natural-language en
     ATTR uri printer-uri $uri
-    ATTR mimeMediaType document-format application/pdf
+    ATTR mimeMediaType document-format application/postscript
 
     STATUS client-error-document-format-not-supported
     EXPECT document-format IN-GROUP unsupported-attributes-tag
