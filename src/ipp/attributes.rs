@@ -145,6 +145,23 @@ pub(crate) fn printer_attributes(
             ),
         ]);
     }
+    if capabilities
+        .document_formats
+        .iter()
+        .any(|format| format == crate::document::PWG_RASTER)
+    {
+        attributes.extend([
+            strings(
+                "pwg-raster-document-type-supported",
+                KEYWORD,
+                crate::document::PWG_RASTER_TYPES,
+            ),
+            Attribute::many(
+                "pwg-raster-document-resolution-supported",
+                capabilities.resolutions.iter().copied().map(resolution),
+            ),
+        ]);
+    }
     if let Some(media) = capabilities.media.first() {
         let ready = capabilities
             .media

@@ -1,0 +1,42 @@
+{
+    NAME "Query PWG Raster color spaces and resolutions"
+    OPERATION Get-Printer-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR keyword requested-attributes document-format-supported,pwg-raster-document-type-supported,pwg-raster-document-resolution-supported
+    STATUS successful-ok
+    EXPECT document-format-supported WITH-VALUE image/pwg-raster
+    EXPECT pwg-raster-document-type-supported WITH-VALUE srgb_8
+    EXPECT pwg-raster-document-type-supported WITH-VALUE sgray_8
+    EXPECT pwg-raster-document-resolution-supported WITH-VALUE 300dpi
+}
+{
+    NAME "Submit two PWG Raster pages with one selected"
+    OPERATION Print-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR mimeMediaType document-format image/pwg-raster
+    ATTR boolean ipp-attribute-fidelity true
+    GROUP job
+    ATTR keyword media custom_photo-2x3_2x3in
+    ATTR rangeOfInteger page-ranges 2-2
+    FILE $filename
+    STATUS successful-ok
+    EXPECT job-id DEFINE-VALUE raster-id
+}
+{
+    NAME "Complete the selected PWG Raster page"
+    OPERATION Get-Job-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $raster-id
+    STATUS successful-ok
+    EXPECT job-state WITH-VALUE 9 REPEAT-NO-MATCH REPEAT-LIMIT 10
+    EXPECT job-impressions-completed WITH-VALUE 1
+}

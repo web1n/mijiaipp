@@ -10,6 +10,8 @@ use crate::job::{Document, Job, Orientation, PrintSettings};
 use crate::printer::{ColorMode, Media, PrinterCapabilities, Resolution};
 
 pub(crate) const JPEG: &str = "image/jpeg";
+pub(crate) const PWG_RASTER: &str = pwg::FORMAT;
+pub(crate) const PWG_RASTER_TYPES: [&str; 4] = pwg::TYPES;
 const MAX_PIXELS: u64 = 40_000_000;
 const MAX_SIDE: u32 = 16_384;
 static DECODERS: Semaphore = Semaphore::const_new(2);
@@ -59,6 +61,7 @@ fn render(
 ) -> io::Result<u32> {
     check_canceled(cancellation)?;
     match format {
+        PWG_RASTER => pwg::render(input, settings, capabilities, cancellation, emit),
         JPEG => {
             let source = decode_jpeg(input)?;
             if !settings.includes_page(1) {
@@ -260,3 +263,4 @@ mod tests {
         assert!(decode_jpeg(Cursor::new(b"not a jpeg")).is_err());
     }
 }
+mod pwg;

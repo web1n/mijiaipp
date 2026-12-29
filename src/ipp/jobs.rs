@@ -385,7 +385,7 @@ fn settings(
     let media = caps.media.iter().find(|media| {
         value("media").and_then(|v| v.as_str(KEYWORD)) == Some(media_name(media))
             || matches!(value("media-col"), Some(Value::Collection(members)) if media_collection_matches(media, members))
-    }).or_else(|| caps.media.first()).map(|media| media.key.clone());
+    }).map(|media| media.key.clone());
     PrintSettings {
         orientation: value("orientation-requested")
             .and_then(|value| value.as_number(ENUM))
@@ -402,7 +402,6 @@ fn settings(
             .resolutions
             .iter()
             .find(|dpi| value("printer-resolution").is_some_and(|v| resolution_matches(**dpi, v)))
-            .or_else(|| caps.resolutions.first())
             .copied(),
         color: caps
             .color_modes
