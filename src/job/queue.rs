@@ -337,7 +337,7 @@ impl Jobs {
             };
             match entry.job.state {
                 JobState::Held if !entry.receiving && entry.updated.elapsed() >= HELD_TIMEOUT => {
-                    entry.transition(JobState::Aborted, "job-data-insufficient");
+                    entry.transition(JobState::Aborted, "aborted-by-system");
                 }
                 JobState::Pending if entry.updated.elapsed() >= QUEUE_TIMEOUT => {
                     entry.transition(JobState::Aborted, "aborted-by-system");
@@ -573,6 +573,27 @@ mod tests {
             jobs.get(first, submitted[0].id).unwrap().state,
             JobState::Canceled
         );
+        let held = jobs
+            .create(
+                first,
+                "Unclosed job".into(),
+                owner,
+                submitted[0].settings.clone(),
+                None,
+            )
+            .unwrap();
+        jobs.0
+            .state
+            .lock()
+            .unwrap()
+            .entries
+            .get_mut(&held.id)
+            .unwrap()
+            .updated -= HELD_TIMEOUT;
+        assert!(jobs.schedule(&snapshot).is_empty());
+        let timed_out = jobs.get(first, held.id).unwrap();
+        assert_eq!(timed_out.state, JobState::Aborted);
+        assert_eq!(timed_out.reason, "aborted-by-system");
         shutdown.cancel();
         discovery.await.unwrap();
     }

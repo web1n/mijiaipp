@@ -20,15 +20,22 @@ pub(crate) fn printer_attributes(
 ) -> Vec<Attribute> {
     let capabilities = &printer.description.capabilities;
     let status = &printer.status;
-    let (state, reason) = match status.state {
+    let effective_state = match status.state {
         PrinterState::Idle if jobs.iter().any(|job| job.state == JobState::Processing) => {
-            (4, "none")
+            PrinterState::Processing
         }
-        PrinterState::Idle => (3, "none"),
-        PrinterState::Processing => (4, "none"),
-        PrinterState::Stopped(StopReason::Offline) => (5, "offline-report"),
-        PrinterState::Stopped(StopReason::MediaEmpty) => (5, "media-empty-error"),
-        PrinterState::Stopped(StopReason::DeviceError) => (5, "other-error"),
+        state => state,
+    };
+    let (state, reason, message) = match effective_state {
+        PrinterState::Idle => (3, "none", "Printer is idle"),
+        PrinterState::Processing => (4, "none", "Printer is processing a job"),
+        PrinterState::Stopped(StopReason::Offline) => (5, "offline-report", "Printer is offline"),
+        PrinterState::Stopped(StopReason::MediaEmpty) => {
+            (5, "media-empty-error", "Printer is out of media")
+        }
+        PrinterState::Stopped(StopReason::DeviceError) => {
+            (5, "other-error", "Printer has a device error")
+        }
     };
     let mut attributes = vec![
         text("printer-name", NAME, &printer.description.name),
@@ -57,6 +64,7 @@ pub(crate) fn printer_attributes(
             OPERATIONS.map(|op| Value::number(ENUM, i32::from(op))),
         ),
         number("printer-state", ENUM, state),
+        text("printer-state-message", TEXT, message),
         text("printer-state-reasons", KEYWORD, reason),
         Attribute::new(
             "printer-is-accepting-jobs",
@@ -69,6 +77,8 @@ pub(crate) fn printer_attributes(
             INTEGER,
             crate::job::HELD_TIMEOUT_SECS as i32,
         ),
+        text("multiple-operation-time-out-action", KEYWORD, "abort-job"),
+        Attribute::new("preferred-attributes-supported", Value::boolean(false)),
         strings(
             "which-jobs-supported",
             KEYWORD,
