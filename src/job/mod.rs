@@ -1,5 +1,6 @@
 mod document;
 mod id;
+mod page;
 mod queue;
 
 use std::net::IpAddr;
@@ -13,6 +14,7 @@ use crate::printer::{ColorMode, PrintQuality, Resolution, Sides};
 
 pub(crate) use document::{Compression, UploadError, text_pages};
 pub use document::{Document, TEXT};
+pub use page::PageOverride;
 pub use queue::Jobs;
 pub(crate) const HELD_TIMEOUT_SECS: u64 = 60;
 pub(crate) use queue::QueueError;
@@ -45,6 +47,7 @@ pub struct PrintSettings {
     pub orientation: Option<Orientation>,
     pub copies: u16,
     pub page_ranges: Vec<RangeInclusive<u32>>,
+    pub overrides: Vec<PageOverride>,
     pub media: Option<String>,
     pub resolution: Option<Resolution>,
     pub color: Option<ColorMode>,

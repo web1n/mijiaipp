@@ -129,6 +129,7 @@ pub(super) fn settings(
         page_ranges: attribute(template, "page-ranges")
             .and_then(|attr| page_ranges(attr).ok())
             .unwrap_or_default(),
+        overrides: Vec::new(),
         copies: value("copies")
             .and_then(positive_number)
             .and_then(|n| u16::try_from(n).ok())

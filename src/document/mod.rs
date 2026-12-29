@@ -70,7 +70,7 @@ fn render(
         PDF => pdf::render(
             input,
             settings,
-            target_size(settings, capabilities)?,
+            |media| target_size(media, settings.resolution, capabilities),
             cancellation,
             emit,
         ),
@@ -81,13 +81,10 @@ fn render(
             if !settings.includes_page(1) {
                 return Ok(0);
             }
-            let sheet = target_size(settings, capabilities)?;
+            let page = settings.page_settings(1, 1);
+            let sheet = target_size(page.media, settings.resolution, capabilities)?;
             check_canceled(cancellation)?;
-            emit(place(
-                orient(source, settings.orientation),
-                sheet,
-                settings.color,
-            ))?;
+            emit(place(orient(source, page.orientation), sheet, page.color))?;
             Ok(1)
         }
         _ => Err(invalid("Unsupported document format")),
@@ -119,17 +116,15 @@ fn orient(image: DynamicImage, orientation: Option<Orientation>) -> DynamicImage
 }
 
 fn target_size(
-    settings: &PrintSettings,
+    media: Option<&str>,
+    resolution: Option<Resolution>,
     capabilities: &PrinterCapabilities,
 ) -> io::Result<(u32, u32)> {
-    let media = settings
-        .media
-        .as_ref()
-        .and_then(|key| capabilities.media.iter().find(|media| &media.key == key))
+    let media = media
+        .and_then(|key| capabilities.media.iter().find(|media| media.key == key))
         .or_else(|| capabilities.media.first())
         .ok_or_else(|| invalid("Missing page media size"))?;
-    let dpi = settings
-        .resolution
+    let dpi = resolution
         .or_else(|| capabilities.resolutions.first().copied())
         .ok_or_else(|| invalid("Missing page resolution"))?;
     let (width, height) = media_pixels(media, dpi);
@@ -303,6 +298,7 @@ mod tests {
             orientation: Some(Orientation::Landscape),
             copies: 1,
             page_ranges: Vec::new(),
+            overrides: Vec::new(),
             media: Some("photo-2x3".into()),
             resolution: None,
             color: Some(ColorMode::Monochrome),

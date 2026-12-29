@@ -20,7 +20,7 @@ const MAX_PAGES: usize = 512;
 pub(super) fn render(
     mut source: impl Read,
     settings: &PrintSettings,
-    sheet: (u32, u32),
+    sheet_size: impl Fn(Option<&str>) -> io::Result<(u32, u32)>,
     cancellation: &CancellationToken,
     mut emit: impl FnMut(DynamicImage) -> io::Result<()>,
 ) -> io::Result<u32> {
@@ -42,18 +42,21 @@ pub(super) fn render(
     let cache = RenderCache::new();
     let interpreter = InterpreterSettings::default();
     let rendering = RenderSettings::default();
-    let (width, height) = (sheet.0 as u16, sheet.1 as u16);
     let mut selected = 0;
     for (index, page) in pages.iter().enumerate() {
         check_canceled(cancellation)?;
-        if !settings.includes_page((index + 1) as u32) {
+        let page_number = (index + 1) as u32;
+        if !settings.includes_page(page_number) {
             continue;
         }
+        let page_settings = settings.page_settings(page_number, pages.len() as u32);
+        let sheet = sheet_size(page_settings.media)?;
+        let (width, height) = (sheet.0 as u16, sheet.1 as u16);
         let (page_width, page_height) = page.render_dimensions();
         let place = placement(
             (page_width.into(), page_height.into()),
             sheet,
-            settings.orientation,
+            page_settings.orientation,
         )?;
         let mut context = RenderContext::new(width, height);
         render_into(
@@ -79,7 +82,7 @@ pub(super) fn render(
             .ok_or_else(|| invalid("PDF renderer produced an invalid page buffer"))?;
         emit(output_color(
             DynamicImage::ImageRgba8(raster),
-            settings.color,
+            page_settings.color,
         ))?;
         selected += 1;
     }
@@ -123,6 +126,7 @@ mod tests {
             orientation: Some(Orientation::Portrait),
             copies: 1,
             page_ranges: std::iter::once(2..=2).collect(),
+            overrides: Vec::new(),
             media: None,
             resolution: None,
             color: None,
@@ -133,7 +137,7 @@ mod tests {
         let count = render(
             pdf_fixture().as_slice(),
             &settings,
-            (100, 100),
+            |_| Ok((100, 100)),
             &CancellationToken::new(),
             |image| {
                 let image = image.into_rgba8();
@@ -145,6 +149,58 @@ mod tests {
         )
         .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn applies_media_orientation_and_color_to_the_last_page() {
+        use crate::job::PageOverride;
+        use crate::printer::ColorMode;
+
+        let last = i32::MAX as u32;
+        let settings = PrintSettings {
+            orientation: None,
+            copies: 1,
+            page_ranges: Vec::new(),
+            overrides: vec![PageOverride {
+                pages: std::iter::once(last..=last).collect(),
+                document_numbers: Vec::new(),
+                media: Some("photo".into()),
+                orientation: Some(Orientation::Landscape),
+                color: Some(ColorMode::Monochrome),
+            }],
+            media: None,
+            resolution: None,
+            color: None,
+            quality: None,
+            output_bin: None,
+            sides: None,
+        };
+        let mut images = Vec::new();
+        let count = render(
+            pdf_fixture().as_slice(),
+            &settings,
+            |media| {
+                Ok(if media == Some("photo") {
+                    (100, 200)
+                } else {
+                    (100, 100)
+                })
+            },
+            &CancellationToken::new(),
+            |image| {
+                images.push(image);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(
+            images[0].as_rgba8().unwrap().get_pixel(50, 50).0,
+            [255, 0, 0, 255]
+        );
+        let second = images[1].as_luma8().unwrap();
+        assert_eq!(second.dimensions(), (100, 200));
+        assert!(second.get_pixel(8, 8).0[0] < 255);
     }
 
     fn pdf_fixture() -> Vec<u8> {
