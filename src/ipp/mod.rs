@@ -47,9 +47,16 @@ struct RequestContext<'a> {
     printer: Option<&'a Printer>,
     authority: &'a Authority,
     path: &'a str,
+    queue_path: &'a str,
     peer: IpAddr,
     jobs: &'a Jobs,
     started: Instant,
+}
+
+impl RequestContext<'_> {
+    fn printer_uri(&self) -> String {
+        format!("ipp://{}{}", self.authority, self.queue_path)
+    }
 }
 
 async fn respond(
@@ -136,7 +143,7 @@ async fn handle(
     }
     let printer = context.printer.ok_or(NOT_FOUND)?;
     let authority = context.authority;
-    let target = jobs::target(request.code, operation, printer, context)?;
+    let target = jobs::target(request.code, operation, context)?;
     if let Some(id) = target {
         return jobs::job_operation(request.code, operation, printer, context, id, document).await;
     }
@@ -176,7 +183,7 @@ async fn handle(
 
     let mut attributes = printer_attributes(
         printer,
-        &format!("ipp://{authority}{}", printer.resource_path),
+        &context.printer_uri(),
         context
             .started
             .elapsed()
@@ -454,6 +461,7 @@ mod tests {
             printer: None,
             authority: &authority,
             path: "/ipp/virtual",
+            queue_path: "/ipp/virtual",
             peer: "127.0.0.1".parse().unwrap(),
             jobs: &jobs,
             started: Instant::now(),

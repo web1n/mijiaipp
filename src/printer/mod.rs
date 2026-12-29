@@ -17,6 +17,7 @@ pub struct Printer {
     pub backend: &'static str,
     pub device_key: DeviceKey,
     pub resource_path: String,
+    pub(crate) discovery_path: String,
     pub description: PrinterDescription,
     pub status: PrinterStatus,
 }

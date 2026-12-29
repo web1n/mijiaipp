@@ -57,7 +57,7 @@ async fn updates_txt_and_withdraws_removed_queue() {
     let initial = resolved(&events, &name, "Initial model").await;
     let initial_airprint = resolved(&airprint, &name, "Initial model").await;
     assert_eq!(initial.get_port(), 8631);
-    assert_eq!(initial.get_property_val_str("rp"), Some("ipp/test"));
+    assert_eq!(initial.get_property_val_str("rp"), Some("ipp/print/test"));
     let host = initial.get_hostname().trim_end_matches('.');
     let admin_url = format!("http://{host}:8631/about");
     assert_eq!(

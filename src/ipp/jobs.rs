@@ -53,7 +53,6 @@ const MULTIPLE_DOCUMENTS: u16 = 0x0509;
 pub(super) fn target(
     code: u16,
     operation: &[Attribute],
-    printer: &Printer,
     context: &RequestContext<'_>,
 ) -> Result<Option<i32>, u16> {
     let attr = &operation[2];
@@ -61,7 +60,7 @@ pub(super) fn target(
         code,
         SEND_DOCUMENT | CLOSE_JOB | CANCEL_JOB | GET_JOB_ATTRIBUTES
     );
-    let path = printer.resource_path.as_str();
+    let path = context.queue_path;
     if attr.name == "job-uri" && job_op {
         if attribute(operation, "job-id").is_some() {
             return Err(BAD_REQUEST);
@@ -157,7 +156,7 @@ pub(super) async fn printer_operation(
                 .jobs
                 .create(printer.id, name, owner, settings, document)
                 .map_err(queue_error)?;
-            groups.push(submission_group(&job, printer, context));
+            groups.push(submission_group(&job, context));
             Ok((status, groups))
         }
         GET_JOBS => {
@@ -204,7 +203,7 @@ pub(super) async fn printer_operation(
                         }
                 })
                 .take(limit as usize)
-                .map(|job| job_group(job, printer, context, &requested))
+                .map(|job| job_group(job, context, &requested))
                 .filter(|group| !group.attributes.is_empty())
                 .collect();
             Ok((OK, groups))
@@ -244,7 +243,7 @@ pub(super) async fn job_operation(
     match code {
         GET_JOB_ATTRIBUTES => {
             let job = jobs.get(printer.id, id).map_err(queue_error)?;
-            let group = job_group(&job, printer, context, &requested(operation, &["all"])?);
+            let group = job_group(&job, context, &requested(operation, &["all"])?);
             Ok((
                 OK,
                 (!group.attributes.is_empty())
@@ -307,7 +306,7 @@ pub(super) async fn job_operation(
                 ));
             }
             let job = jobs.attach(&upload, document, last).map_err(queue_error)?;
-            Ok((OK, vec![submission_group(&job, printer, context)]))
+            Ok((OK, vec![submission_group(&job, context)]))
         }
         _ => Err(OPERATION_UNSUPPORTED),
     }
@@ -469,18 +468,14 @@ fn upload_error(error: UploadError) -> u16 {
     }
 }
 
-fn job_uri(printer: &Printer, context: &RequestContext<'_>) -> String {
-    format!("ipp://{}{}", context.authority, printer.resource_path)
-}
-
-fn submission_group(job: &Job, printer: &Printer, context: &RequestContext<'_>) -> Group {
+fn submission_group(job: &Job, context: &RequestContext<'_>) -> Group {
     Group {
         tag: JOB,
         attributes: vec![
             text(
                 "job-uri",
                 URI,
-                &format!("{}/{}", job_uri(printer, context), job.id),
+                &format!("{}/{}", context.printer_uri(), job.id),
             ),
             number("job-id", INTEGER, job.id),
             number("job-state", ENUM, job.state as i32),
@@ -489,15 +484,10 @@ fn submission_group(job: &Job, printer: &Printer, context: &RequestContext<'_>) 
     }
 }
 
-fn job_group(
-    job: &Job,
-    printer: &Printer,
-    context: &RequestContext<'_>,
-    requested: &[&str],
-) -> Group {
-    let mut group = submission_group(job, printer, context);
+fn job_group(job: &Job, context: &RequestContext<'_>, requested: &[&str]) -> Group {
+    let mut group = submission_group(job, context);
     group.attributes.extend([
-        text("job-printer-uri", URI, &job_uri(printer, context)),
+        text("job-printer-uri", URI, &context.printer_uri()),
         text("job-name", NAME, &job.name),
         text("job-originating-user-name", NAME, &job.owner.name),
         number("copies", INTEGER, i32::from(job.settings.copies)),

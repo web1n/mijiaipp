@@ -83,15 +83,16 @@ impl PrinterRegistry {
                     description,
                     status,
                 } => {
-                    let resource_path = match &key {
-                        DeviceKey::Primary => format!("/ipp/{backend}"),
-                        DeviceKey::Named(_) => format!("/ipp/{backend}/{id}"),
+                    let queue_name = match &key {
+                        DeviceKey::Primary => backend.into(),
+                        DeviceKey::Named(_) => format!("{backend}/{id}"),
                     };
                     let printer = Printer {
                         id,
                         backend,
                         device_key: key,
-                        resource_path,
+                        resource_path: format!("/ipp/{queue_name}"),
+                        discovery_path: format!("/ipp/print/{queue_name}"),
                         description,
                         status,
                     };

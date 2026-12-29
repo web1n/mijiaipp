@@ -129,22 +129,24 @@ impl Service {
                 Err(_) => return empty(StatusCode::REQUEST_TIMEOUT),
             };
         let snapshot = self.registry.borrow().clone();
-        let printer = snapshot
-            .printers
-            .values()
-            .find(|printer| printer.resource_path == path)
+        let find = |path: &str| {
+            snapshot
+                .printers
+                .values()
+                .find(|printer| printer.discovery_path == path || printer.resource_path == path)
+        };
+        let route = find(&path)
+            .map(|printer| (printer, path.as_str()))
             .or_else(|| {
                 let (parent, id) = path.rsplit_once('/')?;
                 id.parse::<i32>().ok().filter(|id| *id > 0)?;
-                snapshot
-                    .printers
-                    .values()
-                    .find(|printer| printer.resource_path == parent)
+                Some((find(parent)?, parent))
             });
         let context = RequestContext {
-            printer,
+            printer: route.map(|(printer, _)| printer),
             authority: &authority,
             path: &path,
+            queue_path: route.map_or(path.as_str(), |(_, queue_path)| queue_path),
             peer,
             jobs: &self.jobs,
             started: self.started,

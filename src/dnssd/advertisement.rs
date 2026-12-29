@@ -26,7 +26,7 @@ impl Advertisement {
             pdl.push_str(format);
         }
         let mut txt = vec![
-            ("rp", printer.resource_path.trim_start_matches('/').into()),
+            ("rp", printer.discovery_path.trim_start_matches('/').into()),
             ("txtvers", "1".into()),
             ("adminurl", format!("http://{hostname}:{port}/about")),
             ("UUID", printer.id.to_string()),
