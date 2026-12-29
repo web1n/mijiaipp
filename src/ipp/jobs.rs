@@ -320,20 +320,23 @@ pub(super) async fn job_operation(
                 return Err(FORMAT_UNSUPPORTED);
             }
             if let Some(document) = &document
-                && let Some(orientation) = jobs
-                    .get(printer.id, id)
-                    .map_err(queue_error)?
-                    .settings
-                    .orientation
                 && !crate::document::supports_orientation(&document.format)
             {
-                return Ok(unsupported(
-                    super::ATTRIBUTES_UNSUPPORTED,
-                    [Attribute::new(
-                        "orientation-requested",
-                        Value::number(ENUM, orientation as i32),
-                    )],
-                ));
+                let settings = jobs.get(printer.id, id).map_err(queue_error)?.settings;
+                let mut rejected: Vec<_> = settings
+                    .orientation
+                    .map(|orientation| {
+                        Attribute::new(
+                            "orientation-requested",
+                            Value::number(ENUM, orientation as i32),
+                        )
+                    })
+                    .into_iter()
+                    .collect();
+                rejected.extend(super::overrides::attribute(&settings.overrides));
+                if !rejected.is_empty() {
+                    return Ok(unsupported(super::ATTRIBUTES_UNSUPPORTED, rejected));
+                }
             }
             let job = jobs.attach(&upload, document, last).map_err(queue_error)?;
             Ok((OK, vec![submission_group(&job, context)]))

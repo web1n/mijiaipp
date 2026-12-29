@@ -49,6 +49,19 @@ pub(super) fn validate(
     let mut unsupported_values = Vec::new();
     let mut invalid_media_collection = false;
     for attr in template {
+        if attr.name == "overrides" && accepts_orientation {
+            let parsed = super::overrides::parse(attr, capabilities)?;
+            let rejected: Vec<_> = attr
+                .values
+                .iter()
+                .zip(parsed)
+                .filter_map(|(value, rule)| rule.is_none().then_some(value.clone()))
+                .collect();
+            if !rejected.is_empty() {
+                unsupported_values.push(Attribute::many("overrides", rejected));
+            }
+            continue;
+        }
         if attr.name == "media-col"
             && matches!(attr.single(), Some(Value::Collection(members)) if has_conflicting_media_size(members))
         {
@@ -68,6 +81,7 @@ pub(super) fn validate(
                     | "print-color-mode"
                     | "print-quality"
                     | "output-bin"
+                    | "overrides"
                     | "sides"
             ) {
                 rejected.values = vec![Value::scalar(wire::UNSUPPORTED_VALUE, [])];
@@ -180,6 +194,9 @@ fn has_conflicting_media_size(members: &[Attribute]) -> bool {
 pub(super) fn page_ranges(
     attribute: &Attribute,
 ) -> Result<Vec<std::ops::RangeInclusive<u32>>, u16> {
+    if attribute.values.is_empty() {
+        return Err(BAD_REQUEST);
+    }
     let mut last = 0;
     attribute
         .values

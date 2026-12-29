@@ -295,13 +295,19 @@ mod tests {
             .encode_image(&RgbImage::from_pixel(60, 20, Rgb([0, 0, 0])))
             .unwrap();
         let settings = PrintSettings {
-            orientation: Some(Orientation::Landscape),
+            orientation: None,
             copies: 1,
             page_ranges: Vec::new(),
-            overrides: Vec::new(),
-            media: Some("photo-2x3".into()),
+            overrides: vec![crate::job::PageOverride {
+                pages: std::iter::once(1..=1).collect(),
+                document_numbers: Vec::new(),
+                media: Some("photo-2x3".into()),
+                orientation: Some(Orientation::Landscape),
+                color: Some(ColorMode::Monochrome),
+            }],
+            media: None,
             resolution: None,
-            color: Some(ColorMode::Monochrome),
+            color: Some(ColorMode::Color),
             quality: None,
             output_bin: None,
             sides: None,

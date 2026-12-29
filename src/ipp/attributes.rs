@@ -145,6 +145,7 @@ pub(crate) fn printer_attributes(
             ]
             .into_iter()
             .chain(supports_orientation.then_some("orientation-requested"))
+            .chain(supports_orientation.then_some("overrides"))
             .chain((!capabilities.qualities.is_empty()).then_some("print-quality"))
             .chain((!capabilities.output_bins.is_empty()).then_some("output-bin")),
         ),
@@ -183,6 +184,7 @@ pub(crate) fn printer_attributes(
     }
     if supports_orientation {
         attributes.extend([
+            strings("overrides-supported", KEYWORD, super::overrides::SUPPORTED),
             number(
                 "orientation-requested-default",
                 ENUM,

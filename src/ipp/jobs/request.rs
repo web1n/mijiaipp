@@ -129,7 +129,27 @@ pub(super) fn settings(
         page_ranges: attribute(template, "page-ranges")
             .and_then(|attr| page_ranges(attr).ok())
             .unwrap_or_default(),
-        overrides: Vec::new(),
+        overrides: attribute(template, "overrides")
+            .and_then(|attr| {
+                let rejected = rejected
+                    .iter()
+                    .find_map(|group| attribute(&group.attributes, "overrides"));
+                let rules = super::super::overrides::parse(attr, caps).ok()?;
+                Some(
+                    attr.values
+                        .iter()
+                        .zip(rules)
+                        .filter_map(|(value, rule)| {
+                            if rejected.is_some_and(|attr| attr.values.contains(value)) {
+                                None
+                            } else {
+                                rule
+                            }
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_default(),
         copies: value("copies")
             .and_then(positive_number)
             .and_then(|n| u16::try_from(n).ok())

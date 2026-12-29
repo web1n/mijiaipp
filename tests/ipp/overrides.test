@@ -1,0 +1,133 @@
+{
+    NAME "List override settings for PDF"
+    OPERATION Get-Printer-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR mimeMediaType document-format application/pdf
+    STATUS successful-ok
+    EXPECT overrides-supported WITH-VALUE pages
+    EXPECT overrides-supported WITH-VALUE media
+    EXPECT overrides-supported WITH-VALUE orientation-requested
+    EXPECT overrides-supported WITH-VALUE print-color-mode
+}
+{
+    NAME "Reject an override missing its page selector"
+    OPERATION Validate-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR mimeMediaType document-format application/pdf
+    GROUP job
+    ATTR collection overrides {
+        MEMBER keyword media na_letter_8.5x11in
+    }
+    STATUS client-error-bad-request
+}
+{
+    NAME "Validate that raster jobs omit override support"
+    OPERATION Get-Printer-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR mimeMediaType document-format image/pwg-raster
+    STATUS successful-ok
+    EXPECT !overrides-supported
+}
+{
+    NAME "Print a PDF with page two on different media"
+    OPERATION Print-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR mimeMediaType document-format application/pdf
+    ATTR boolean ipp-attribute-fidelity true
+    GROUP job
+    ATTR collection overrides {
+        MEMBER rangeOfInteger pages 2-2
+        MEMBER rangeOfInteger document-numbers 1-1
+        MEMBER keyword media custom_photo-2x3_2x3in
+        MEMBER enum orientation-requested 4
+        MEMBER keyword print-color-mode monochrome
+    }
+    FILE $filename
+    STATUS successful-ok
+    EXPECT job-id DEFINE-VALUE override-job
+}
+{
+    NAME "Read back the page override and completed impressions"
+    OPERATION Get-Job-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $override-job
+    STATUS successful-ok
+    EXPECT job-state WITH-VALUE 9 REPEAT-NO-MATCH REPEAT-LIMIT 10
+    EXPECT job-impressions-completed WITH-VALUE 2
+    EXPECT overrides OF-TYPE collection COUNT 1
+    EXPECT overrides/pages WITH-VALUE 2
+    EXPECT overrides/document-numbers WITH-VALUE 1
+    EXPECT overrides/media WITH-VALUE custom_photo-2x3_2x3in
+    EXPECT overrides/orientation-requested WITH-VALUE 4
+    EXPECT overrides/print-color-mode WITH-VALUE monochrome
+}
+{
+    NAME "Create a job with an override before declaring the format"
+    OPERATION Create-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    GROUP job
+    ATTR collection overrides {
+        MEMBER rangeOfInteger pages 1-1
+        MEMBER keyword print-color-mode monochrome
+    }
+    STATUS successful-ok
+    EXPECT job-id DEFINE-VALUE held-override-job
+}
+{
+    NAME "Reject a document format that cannot honor the held job override"
+    OPERATION Send-Document
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $held-override-job
+    ATTR mimeMediaType document-format text/plain
+    ATTR boolean last-document true
+    FILE $filename
+    STATUS client-error-attributes-or-values-not-supported
+    EXPECT overrides IN-GROUP unsupported-attributes-tag
+}
+{
+    NAME "Retry with PDF and retain the page override"
+    OPERATION Send-Document
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $held-override-job
+    ATTR mimeMediaType document-format application/pdf
+    ATTR boolean last-document true
+    FILE $filename
+    STATUS successful-ok
+}
+{
+    NAME "Verify the retried job finishes with the override"
+    OPERATION Get-Job-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $held-override-job
+    STATUS successful-ok
+    EXPECT job-state WITH-VALUE 9 REPEAT-NO-MATCH REPEAT-LIMIT 10
+    EXPECT job-impressions-completed WITH-VALUE 2
+    EXPECT overrides/print-color-mode WITH-VALUE monochrome
+}

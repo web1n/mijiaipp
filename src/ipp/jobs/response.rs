@@ -114,6 +114,9 @@ pub(super) fn job_group(
     if let Some(bin) = &job.settings.output_bin {
         group.attributes.push(text("output-bin", KEYWORD, bin));
     }
+    group
+        .attributes
+        .extend(super::super::overrides::attribute(&job.settings.overrides));
     if let Some(orientation) = job.settings.orientation {
         group
             .attributes
@@ -160,6 +163,7 @@ pub(super) fn job_group(
                     | "print-color-mode"
                     | "print-quality"
                     | "output-bin"
+                    | "overrides"
                     | "sides"
             ) {
                 "job-template"

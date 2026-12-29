@@ -3,6 +3,7 @@ mod http;
 mod identify;
 mod jobs;
 mod media;
+mod overrides;
 mod validation;
 mod wire;
 
@@ -354,6 +355,7 @@ fn job_template_description(name: &str) -> bool {
         "print-color-mode-",
         "print-quality-",
         "output-bin-",
+        "overrides-",
         "sides-",
     ]
     .iter()
