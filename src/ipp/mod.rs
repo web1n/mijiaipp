@@ -155,26 +155,23 @@ async fn handle(
         return jobs::job_operation(request.code, operation, printer, context, id, document).await;
     }
 
-    if let Some(format) = attribute(operation, "document-format") {
+    let capabilities = &printer.description.capabilities;
+    let default_format = capabilities.document_formats.first().map(String::as_str);
+    let document_format = if let Some(format) = attribute(operation, "document-format") {
         let mime = required_string(format, "document-format", MIME)?;
-        if !printer
-            .description
-            .capabilities
+        if !capabilities
             .document_formats
             .iter()
             .any(|supported| supported == mime)
         {
             return Ok(unsupported(FORMAT_UNSUPPORTED, [format.clone()]));
         }
-    }
+        Some(mime)
+    } else {
+        default_format
+    };
     if request.code == VALIDATE_JOB {
-        let capabilities = &printer.description.capabilities;
-        return validate(
-            operation,
-            template,
-            capabilities,
-            capabilities.document_formats.first().map(String::as_str),
-        );
+        return validate(operation, template, capabilities, default_format);
     }
     if request.code != GET_PRINTER_ATTRIBUTES {
         return jobs::printer_operation(
@@ -199,6 +196,7 @@ async fn handle(
             .try_into()
             .unwrap_or(i32::MAX),
         &context.jobs.list(printer.id),
+        supports_orientation(capabilities, document_format),
     );
     attributes.push(text(
         "printer-more-info",
@@ -356,18 +354,12 @@ fn validate(
             [media.clone(), media_col.clone()],
         ));
     }
-    let accepts_orientation = match attribute(operation, "document-format")
+    let document_format = attribute(operation, "document-format")
         .and_then(Attribute::single)
         .and_then(|value| value.as_str(MIME))
         .filter(|&format| format != crate::document::AUTO)
-        .or(default_format.filter(|&format| format != crate::document::AUTO))
-    {
-        Some(format) => crate::document::supports_orientation(format),
-        None => capabilities
-            .document_formats
-            .iter()
-            .any(|format| crate::document::supports_orientation(format)),
-    };
+        .or(default_format);
+    let accepts_orientation = supports_orientation(capabilities, document_format);
     let mut unsupported_values = Vec::new();
     let mut invalid_media_collection = false;
     for attr in template {
@@ -405,6 +397,17 @@ fn validate(
             IGNORED_ATTRIBUTES
         };
         Ok(unsupported(status, unsupported_values))
+    }
+}
+
+fn supports_orientation(capabilities: &PrinterCapabilities, format: Option<&str>) -> bool {
+    if let Some(format) = format.filter(|&format| format != crate::document::AUTO) {
+        crate::document::supports_orientation(format)
+    } else {
+        capabilities
+            .document_formats
+            .iter()
+            .any(|format| crate::document::supports_orientation(format))
     }
 }
 

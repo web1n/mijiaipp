@@ -20,6 +20,35 @@
     EXPECT job-creation-attributes-supported WITH-VALUE print-quality
     EXPECT printer-resolution-supported OF-TYPE resolution WITH-VALUE 300dpi
     EXPECT document-format-supported WITH-VALUE text/plain
+    EXPECT printer-get-attributes-supported WITH-VALUE document-format
+    EXPECT orientation-requested-supported
+}
+{
+    NAME "Report orientation for a PDF capability query"
+    OPERATION Get-Printer-Attributes
+    GROUP operation-attributes-tag
+    ATTR charset attributes-charset utf-8
+    ATTR naturalLanguage attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR mimeMediaType document-format application/pdf
+    ATTR keyword requested-attributes orientation-requested-supported,job-creation-attributes-supported
+    STATUS successful-ok
+    EXPECT orientation-requested-supported OF-TYPE enum
+    EXPECT job-creation-attributes-supported WITH-VALUE orientation-requested
+}
+{
+    NAME "Omit orientation for a PWG Raster capability query"
+    OPERATION Get-Printer-Attributes
+    GROUP operation-attributes-tag
+    ATTR charset attributes-charset utf-8
+    ATTR naturalLanguage attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR mimeMediaType document-format image/pwg-raster
+    ATTR keyword requested-attributes all
+    STATUS successful-ok
+    EXPECT !orientation-requested-supported
+    EXPECT !orientation-requested-default
+    EXPECT job-creation-attributes-supported WITH-ALL-VALUES /^(copies|page-ranges|media|media-col|printer-resolution|print-color-mode|sides|print-quality)$/
 }
 {
     NAME "Filter requested attributes in IPP 1.1"

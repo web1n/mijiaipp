@@ -16,6 +16,7 @@ pub(crate) fn printer_attributes(
     uri: &str,
     uptime: i32,
     jobs: &[Job],
+    supports_orientation: bool,
 ) -> Vec<Attribute> {
     let capabilities = &printer.description.capabilities;
     let status = &printer.status;
@@ -39,6 +40,11 @@ pub(crate) fn printer_attributes(
         ),
         text("printer-uri-supported", URI, uri),
         text("printer-uuid", URI, &printer.id.urn().to_string()),
+        text(
+            "printer-get-attributes-supported",
+            KEYWORD,
+            "document-format",
+        ),
         text("uri-authentication-supported", KEYWORD, "none"),
         text("uri-security-supported", KEYWORD, "none"),
         text("charset-configured", CHARSET, "utf-8"),
@@ -112,7 +118,6 @@ pub(crate) fn printer_attributes(
             [
                 "copies",
                 "page-ranges",
-                "orientation-requested",
                 "media",
                 "media-col",
                 "printer-resolution",
@@ -120,6 +125,7 @@ pub(crate) fn printer_attributes(
                 "sides",
             ]
             .into_iter()
+            .chain(supports_orientation.then_some("orientation-requested"))
             .chain((!capabilities.qualities.is_empty()).then_some("print-quality")),
         ),
     ];
@@ -135,11 +141,7 @@ pub(crate) fn printer_attributes(
             ),
         ]);
     }
-    if capabilities
-        .document_formats
-        .iter()
-        .any(|format| crate::document::supports_orientation(format))
-    {
+    if supports_orientation {
         attributes.extend([
             number(
                 "orientation-requested-default",
