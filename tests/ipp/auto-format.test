@@ -20,6 +20,7 @@
     FILE $filename
     STATUS successful-ok
     EXPECT job-id DEFINE-VALUE auto-id
+    EXPECT job-state-message OF-TYPE text
 }
 {
     NAME "Complete the two detected PDF pages"
@@ -31,6 +32,9 @@
     ATTR integer job-id $auto-id
     STATUS successful-ok
     EXPECT job-state WITH-VALUE 9 REPEAT-NO-MATCH REPEAT-LIMIT 10
+    EXPECT job-state-message WITH-VALUE "Job completed successfully"
+    EXPECT job-uuid OF-TYPE uri WITH-VALUE /^urn:uuid:[0-9a-f-]+$/
+    EXPECT job-impressions WITH-VALUE 2
     EXPECT job-impressions-completed WITH-VALUE 2
     EXPECT document-format-supplied WITH-VALUE application/octet-stream
 }

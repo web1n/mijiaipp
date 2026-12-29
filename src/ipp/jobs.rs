@@ -11,7 +11,8 @@ use super::attributes::{
     color_name, media_collection_matches, media_name, resolution_matches, sides_name, text,
 };
 use super::wire::{
-    Attribute, BOOLEAN, ENUM, Group, INTEGER, JOB, KEYWORD, MIME, NAME, RANGE, URI, Value,
+    Attribute, BOOLEAN, ENUM, Group, INTEGER, JOB, KEYWORD, MIME, NAME, NO_VALUE, RANGE, TEXT, URI,
+    Value,
 };
 use super::{
     BAD_REQUEST, COMPRESSION_UNSUPPORTED, FORMAT_UNSUPPORTED, GET_PRINTER_ATTRIBUTES, NOT_FOUND,
@@ -469,6 +470,14 @@ fn upload_error(error: UploadError) -> u16 {
 }
 
 fn submission_group(job: &Job, context: &RequestContext<'_>) -> Group {
+    let message = match job.state {
+        JobState::Pending => "Job is queued",
+        JobState::Held => "Waiting for the document",
+        JobState::Processing => "Job is printing",
+        JobState::Canceled => "Job was canceled",
+        JobState::Aborted => "Job was aborted",
+        JobState::Completed => "Job completed successfully",
+    };
     Group {
         tag: JOB,
         attributes: vec![
@@ -479,6 +488,7 @@ fn submission_group(job: &Job, context: &RequestContext<'_>) -> Group {
             ),
             number("job-id", INTEGER, job.id),
             number("job-state", ENUM, job.state as i32),
+            text("job-state-message", TEXT, message),
             text("job-state-reasons", KEYWORD, job.reason),
         ],
     }
@@ -488,6 +498,7 @@ fn job_group(job: &Job, context: &RequestContext<'_>, requested: &[&str]) -> Gro
     let mut group = submission_group(job, context);
     group.attributes.extend([
         text("job-printer-uri", URI, &context.printer_uri()),
+        text("job-uuid", URI, &format!("urn:uuid:{}", job.uuid)),
         text("job-name", NAME, &job.name),
         text("job-originating-user-name", NAME, &job.owner.name),
         number("copies", INTEGER, i32::from(job.settings.copies)),
@@ -537,13 +548,13 @@ fn job_group(job: &Job, context: &RequestContext<'_>, requested: &[&str]) -> Gro
             .attributes
             .push(text("document-format-supplied", MIME, format));
     }
-    if let Some(count) = job.impressions {
-        group.attributes.push(number(
-            "job-impressions",
-            INTEGER,
-            count.try_into().unwrap_or(i32::MAX),
-        ));
-    }
+    group.attributes.push(Attribute::new(
+        "job-impressions",
+        job.impressions.map_or_else(
+            || Value::scalar(NO_VALUE, []),
+            |count| Value::number(INTEGER, count.try_into().unwrap_or(i32::MAX)),
+        ),
+    ));
     if !requested.contains(&"all") {
         group.attributes.retain(|attr| {
             let shorthand = if matches!(
@@ -566,7 +577,7 @@ fn number(name: &str, tag: u32, value: i32) -> Attribute {
 
 fn timestamp(name: &str, started: Instant, date: Option<Instant>) -> Attribute {
     date.map(|date| number(name, INTEGER, seconds(started, date)))
-        .unwrap_or_else(|| Attribute::new(name, Value::scalar(0x13, [])))
+        .unwrap_or_else(|| Attribute::new(name, Value::scalar(NO_VALUE, [])))
 }
 
 fn seconds(started: Instant, date: Instant) -> i32 {

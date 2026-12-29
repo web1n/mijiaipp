@@ -84,6 +84,7 @@ impl Orientation {
 #[derive(Clone, Debug)]
 pub struct Job {
     pub id: i32,
+    pub uuid: Uuid,
     pub printer: Uuid,
     pub name: String,
     pub owner: JobOwner,

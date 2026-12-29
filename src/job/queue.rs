@@ -114,6 +114,7 @@ impl Jobs {
         let has_document = document.is_some();
         let job = Job {
             id,
+            uuid: Uuid::new_v4(),
             printer,
             name,
             owner,

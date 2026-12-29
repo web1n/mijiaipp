@@ -5,6 +5,7 @@ pub const JOB: u8 = 0x02;
 pub const PRINTER: u8 = 0x04;
 pub const UNSUPPORTED: u8 = 0x05;
 
+pub const NO_VALUE: u32 = 0x13;
 pub const INTEGER: u32 = 0x21;
 pub const BOOLEAN: u32 = 0x22;
 pub const ENUM: u32 = 0x23;
