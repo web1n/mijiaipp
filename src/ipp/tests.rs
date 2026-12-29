@@ -10,6 +10,8 @@ async fn unsupported_major_version_returns_closest_version_and_original_id() {
     let authority = "localhost:8631".parse().unwrap();
     let state = tempfile::tempdir().unwrap();
     let jobs = Jobs::new(state.path());
+    let backend =
+        crate::backend::VirtualBackend::new(std::num::NonZeroU16::MIN, std::num::NonZeroU8::MIN);
     let context = RequestContext {
         printer: None,
         authority: &authority,
@@ -17,6 +19,7 @@ async fn unsupported_major_version_returns_closest_version_and_original_id() {
         queue_path: "/ipp/virtual",
         peer: "127.0.0.1".parse().unwrap(),
         jobs: &jobs,
+        backend: &backend,
         started: Instant::now(),
         started_utc: OffsetDateTime::now_utc(),
     };

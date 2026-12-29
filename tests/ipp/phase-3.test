@@ -18,7 +18,9 @@
     EXPECT printer-config-change-date-time OF-TYPE dateTime
     EXPECT printer-state-message OF-TYPE text WITH-VALUE "Printer is idle"
     EXPECT printer-is-accepting-jobs OF-TYPE boolean WITH-VALUE true
-    EXPECT operations-supported OF-TYPE enum COUNT 10
+    EXPECT operations-supported OF-TYPE enum COUNT 11 WITH-VALUE 0x003c
+    EXPECT identify-actions-default OF-TYPE keyword WITH-VALUE display
+    EXPECT identify-actions-supported OF-TYPE keyword COUNT 1 WITH-VALUE display
     EXPECT media-col-database OF-TYPE collection COUNT 3
     EXPECT print-quality-default OF-TYPE enum WITH-VALUE 4
     EXPECT print-quality-supported OF-TYPE enum COUNT 1 WITH-VALUE 4
@@ -31,6 +33,27 @@
     EXPECT multiple-operation-time-out-action OF-TYPE keyword WITH-VALUE abort-job
     EXPECT preferred-attributes-supported OF-TYPE boolean WITH-VALUE false
     EXPECT orientation-requested-supported
+}
+{
+    NAME "Identify the printer using the default display action"
+    OPERATION Identify-Printer
+    GROUP operation-attributes-tag
+    ATTR charset attributes-charset utf-8
+    ATTR naturalLanguage attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR text message "RustIPP identification test"
+    STATUS successful-ok
+}
+{
+    NAME "Reject unsupported physical identification actions"
+    OPERATION Identify-Printer
+    GROUP operation-attributes-tag
+    ATTR charset attributes-charset utf-8
+    ATTR naturalLanguage attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR keyword identify-actions flash
+    STATUS client-error-attributes-or-values-not-supported
+    EXPECT identify-actions IN-GROUP unsupported-attributes-tag WITH-VALUE flash
 }
 {
     NAME "Report orientation for a PDF capability query"

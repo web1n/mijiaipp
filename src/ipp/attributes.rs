@@ -19,6 +19,7 @@ pub(crate) fn printer_attributes(
     effective_state: PrinterState,
     queued_job_count: i32,
     supports_orientation: bool,
+    identify_actions: &[&str],
 ) -> Vec<Attribute> {
     let capabilities = &printer.description.capabilities;
     let site = &printer.description.site;
@@ -65,7 +66,10 @@ pub(crate) fn printer_attributes(
         strings("ipp-versions-supported", KEYWORD, ["1.1", "2.0"]),
         Attribute::many(
             "operations-supported",
-            OPERATIONS.map(|op| Value::number(ENUM, i32::from(op))),
+            OPERATIONS
+                .into_iter()
+                .chain((!identify_actions.is_empty()).then_some(super::identify::OPERATION))
+                .map(|op| Value::number(ENUM, i32::from(op))),
         ),
         number("printer-state", ENUM, state),
         text("printer-state-message", TEXT, message),
@@ -140,6 +144,16 @@ pub(crate) fn printer_attributes(
             .chain((!capabilities.qualities.is_empty()).then_some("print-quality")),
         ),
     ];
+    if let Some(default) = identify_actions.first() {
+        attributes.extend([
+            text("identify-actions-default", KEYWORD, default),
+            strings(
+                "identify-actions-supported",
+                KEYWORD,
+                identify_actions.iter().copied(),
+            ),
+        ]);
+    }
     if let Some(default) = capabilities.qualities.first() {
         attributes.extend([
             number("print-quality-default", ENUM, *default as i32),

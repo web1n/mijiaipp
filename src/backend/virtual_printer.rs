@@ -1,4 +1,5 @@
 use std::io;
+use std::io::Write;
 use std::num::{NonZeroU8, NonZeroU16};
 use std::time::Duration;
 
@@ -46,6 +47,29 @@ impl Backend for VirtualBackend {
         tracing::debug!(printer_id = %printer.id, job_id = job.id, bytes = document.bytes, "Simulating printing");
         tokio::time::sleep(Duration::from_secs(3)).await;
         Ok(())
+    }
+
+    fn identify_actions(&self, _printer: &Printer) -> &'static [&'static str] {
+        &["display"]
+    }
+
+    async fn identify(
+        &self,
+        printer: &Printer,
+        _actions: &[&str],
+        message: Option<&str>,
+    ) -> io::Result<()> {
+        let name = printer.description.name.clone();
+        let message = message.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            let mut console = io::stderr().lock();
+            match message {
+                Some(message) => writeln!(console, "Identify printer {name:?}: {message:?}"),
+                None => writeln!(console, "Identify printer {name:?}"),
+            }
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     async fn discover(

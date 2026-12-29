@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
 use super::{RequestContext, respond, valid_authority, wire};
+use crate::backend::Backend;
 use crate::job::Jobs;
 use crate::printer::{PrinterRegistry, RegistrySnapshot};
 
@@ -47,6 +48,7 @@ pub(super) const PRINTER_ICONS: [(&str, &[u8]); 3] = [
 struct Service {
     registry: watch::Receiver<Arc<RegistrySnapshot>>,
     jobs: Jobs,
+    backend: Arc<dyn Backend>,
     started: Instant,
     started_utc: OffsetDateTime,
     modified: SystemTime,
@@ -56,12 +58,14 @@ pub async fn serve(
     listener: TcpListener,
     registry: &PrinterRegistry,
     jobs: &Jobs,
+    backend: Arc<dyn Backend>,
     shutdown: CancellationToken,
 ) -> io::Result<()> {
     let local = listener.local_addr()?;
     let service = Service {
         registry: registry.subscribe(),
         jobs: jobs.clone(),
+        backend,
         started: Instant::now(),
         started_utc: OffsetDateTime::now_utc(),
         modified: httpdate::parse_http_date(&httpdate::fmt_http_date(SystemTime::now()))
@@ -171,6 +175,7 @@ impl Service {
             queue_path: route.map_or(path.as_str(), |(_, queue_path)| queue_path),
             peer,
             jobs: &self.jobs,
+            backend: self.backend.as_ref(),
             started: self.started,
             started_utc: self.started_utc,
         };

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use rustipp::backend::VirtualBackend;
+use rustipp::backend::{Backend, VirtualBackend};
 use rustipp::job::Jobs;
 use rustipp::printer::{PrinterRegistry, PrinterSite, load_or_create_namespace};
 use rustipp::{dnssd, ipp};
@@ -115,8 +115,15 @@ async fn main() -> io::Result<()> {
         let jobs = Jobs::new(&state_dir);
         let server = async {
             let network = async {
-                let result =
-                    serve(listener, &registry, &jobs, shutdown.clone(), !args.no_dnssd).await;
+                let result = serve(
+                    listener,
+                    &registry,
+                    &jobs,
+                    backend.clone(),
+                    shutdown.clone(),
+                    !args.no_dnssd,
+                )
+                .await;
                 shutdown.cancel();
                 result
             };
@@ -146,16 +153,17 @@ async fn serve(
     listener: TcpListener,
     registry: &PrinterRegistry,
     jobs: &Jobs,
+    backend: Arc<dyn Backend>,
     shutdown: CancellationToken,
     publish: bool,
 ) -> io::Result<()> {
     let address = listener.local_addr()?;
     if !publish || address.ip().is_loopback() {
-        return ipp::serve(listener, registry, jobs, shutdown).await;
+        return ipp::serve(listener, registry, jobs, backend, shutdown).await;
     }
 
     let http = async {
-        let result = ipp::serve(listener, registry, jobs, shutdown.clone()).await;
+        let result = ipp::serve(listener, registry, jobs, backend, shutdown.clone()).await;
         shutdown.cancel();
         result
     };

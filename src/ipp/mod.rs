@@ -1,5 +1,6 @@
 mod attributes;
 mod http;
+mod identify;
 mod jobs;
 mod media;
 mod validation;
@@ -16,6 +17,7 @@ use hyper::Uri;
 use hyper::http::uri::Authority;
 use time::OffsetDateTime;
 
+use crate::backend::Backend;
 use crate::job::Jobs;
 use crate::printer::Printer;
 
@@ -51,6 +53,7 @@ struct RequestContext<'a> {
     queue_path: &'a str,
     peer: IpAddr,
     jobs: &'a Jobs,
+    backend: &'a dyn Backend,
     started: Instant,
     started_utc: OffsetDateTime,
 }
@@ -127,7 +130,7 @@ async fn handle(
     if !matches!(request.version[0], 1 | 2) {
         return Err(VERSION_UNSUPPORTED);
     }
-    if !jobs::OPERATIONS.contains(&request.code) {
+    if request.code != identify::OPERATION && !jobs::OPERATIONS.contains(&request.code) {
         return Err(OPERATION_UNSUPPORTED);
     }
     let groups = wire::decode_groups(&mut payload).map_err(|_| BAD_REQUEST)?;
@@ -166,6 +169,9 @@ async fn handle(
     let target = jobs::target(request.code, operation, context)?;
     if let Some(id) = target {
         return jobs::job_operation(request.code, operation, printer, context, id, document).await;
+    }
+    if request.code == identify::OPERATION {
+        return identify::respond(operation, printer, context.backend).await;
     }
 
     let capabilities = &printer.description.capabilities;
@@ -206,6 +212,7 @@ async fn handle(
         state,
         queued_job_count,
         supports_orientation(capabilities, document_format),
+        identify::actions(printer, context.backend),
     );
     attributes.extend([
         Attribute::new(

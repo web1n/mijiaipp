@@ -18,6 +18,19 @@ pub trait Backend: Send + Sync {
     // Publish initial devices and subsequent observations in order for each device
     async fn print(&self, printer: &Printer, job: &Job, document: &mut Document) -> io::Result<()>;
 
+    fn identify_actions(&self, _printer: &Printer) -> &'static [&'static str] {
+        &[]
+    }
+
+    async fn identify(
+        &self,
+        _printer: &Printer,
+        _actions: &[&str],
+        _message: Option<&str>,
+    ) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     async fn discover(&self, discovery: Discovery, shutdown: CancellationToken) -> io::Result<()>;
 }
 
