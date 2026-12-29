@@ -1,14 +1,21 @@
-pub mod document;
-pub mod id;
+mod document;
+mod id;
+mod queue;
 
 use std::net::IpAddr;
 use std::time::Instant;
 
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::printer::{ColorMode, Resolution, Sides};
 
 pub use document::{Document, TEXT};
+pub use document::{UploadError, text_pages};
+pub use queue::Jobs;
+pub const HELD_TIMEOUT_SECS: u64 = 60;
+pub use queue::QueueError;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum JobState {
@@ -56,4 +63,16 @@ pub struct Job {
     pub impressions: Option<u32>,
     pub document_bytes: Option<u64>,
     pub document_format: Option<String>,
+}
+
+pub struct Upload {
+    jobs: Jobs,
+    id: i32,
+    pub cancellation: CancellationToken,
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        self.jobs.release_upload(self.id);
+    }
 }

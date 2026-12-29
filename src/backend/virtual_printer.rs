@@ -1,12 +1,14 @@
 use std::io;
 use std::num::{NonZeroU8, NonZeroU16};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use super::{Backend, DeviceKey, Discovery, DiscoveryEvent};
+use crate::job::{Document, Job};
 use crate::printer::{
-    ColorMode, Margins, Media, PrinterCapabilities, PrinterDescription, PrinterState,
+    ColorMode, Margins, Media, Printer, PrinterCapabilities, PrinterDescription, PrinterState,
     PrinterStatus, Resolution, Sides,
 };
 
@@ -31,6 +33,12 @@ impl VirtualBackend {
 impl Backend for VirtualBackend {
     fn name(&self) -> &'static str {
         "virtual"
+    }
+
+    async fn print(&self, printer: &Printer, job: &Job, document: &mut Document) -> io::Result<()> {
+        tracing::debug!(printer_id = %printer.id, job_id = job.id, bytes = document.bytes, "Simulating printing");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        Ok(())
     }
 
     async fn discover(

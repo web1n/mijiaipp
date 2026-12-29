@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-pub struct JobIds {
+pub(super) struct JobIds {
     path: PathBuf,
     next: i32,
     remaining: i32,
@@ -17,7 +17,7 @@ impl JobIds {
         }
     }
 
-    pub fn allocate(&mut self) -> io::Result<i32> {
+    pub fn next(&mut self) -> io::Result<i32> {
         if self.remaining == 0 {
             self.reserve()?;
         }
@@ -71,11 +71,11 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let mut first = JobIds::new(state.path());
         let mut second = JobIds::new(state.path());
-        assert_eq!(first.allocate().unwrap(), 1);
-        assert_eq!(second.allocate().unwrap(), 1025);
-        assert_eq!(first.allocate().unwrap(), 2);
+        assert_eq!(first.next().unwrap(), 1);
+        assert_eq!(second.next().unwrap(), 1025);
+        assert_eq!(first.next().unwrap(), 2);
         drop(first);
         drop(second);
-        assert_eq!(JobIds::new(state.path()).allocate().unwrap(), 2049);
+        assert_eq!(JobIds::new(state.path()).next().unwrap(), 2049);
     }
 }

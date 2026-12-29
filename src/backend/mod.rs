@@ -5,7 +5,8 @@ use std::io;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use crate::printer::{PrinterDescription, PrinterRegistry, PrinterStatus};
+use crate::job::{Document, Job};
+use crate::printer::{Printer, PrinterDescription, PrinterRegistry, PrinterStatus};
 
 pub use virtual_printer::VirtualBackend;
 
@@ -15,6 +16,8 @@ pub trait Backend: Send + Sync {
     fn name(&self) -> &'static str;
 
     // Publish initial devices and subsequent observations in order for each device
+    async fn print(&self, printer: &Printer, job: &Job, document: &mut Document) -> io::Result<()>;
+
     async fn discover(&self, discovery: Discovery, shutdown: CancellationToken) -> io::Result<()>;
 }
 
