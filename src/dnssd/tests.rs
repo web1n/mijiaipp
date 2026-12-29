@@ -29,9 +29,13 @@ async fn updates_txt_and_withdraws_removed_queue() {
             "test",
             DiscoveryEvent::Upsert {
                 key: DeviceKey::Primary,
-                description: PrinterDescription {
+                description: Box::new(PrinterDescription {
                     name: name.clone(),
                     make_and_model: model.into(),
+                    site: crate::printer::PrinterSite {
+                        location: "Test Room".into(),
+                        ..Default::default()
+                    },
                     capabilities: PrinterCapabilities {
                         media: Vec::new(),
                         resolutions: vec![Resolution {
@@ -44,7 +48,7 @@ async fn updates_txt_and_withdraws_removed_queue() {
                         document_formats: vec![crate::document::URF.into()],
                         copies: NonZeroU16::MIN..=NonZeroU16::MIN,
                     },
-                },
+                }),
                 status: PrinterStatus {
                     state: PrinterState::Idle,
                     accepting_jobs: false,
@@ -59,6 +63,11 @@ async fn updates_txt_and_withdraws_removed_queue() {
     let initial_airprint = resolved(&airprint, &name, "Initial model").await;
     assert_eq!(initial.get_port(), 8631);
     assert_eq!(initial.get_property_val_str("rp"), Some("ipp/print/test"));
+    assert_eq!(initial.get_property_val_str("note"), Some("Test Room"));
+    assert_eq!(
+        initial_airprint.get_property_val_str("note"),
+        Some("Test Room")
+    );
     let host = initial.get_hostname().trim_end_matches('.');
     let admin_url = format!("http://{host}:8631/about");
     assert_eq!(

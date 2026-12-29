@@ -49,6 +49,12 @@ impl Advertisement {
             ),
             ("pdl", pdl),
         ];
+        if !printer.description.site.location.is_empty() {
+            txt.push((
+                "note",
+                truncate(&printer.description.site.location, 250).into(),
+            ));
+        }
         let urf = crate::document::urf_capabilities(capabilities);
         if !urf.is_empty() {
             txt.push(("URF", urf.join(",")));

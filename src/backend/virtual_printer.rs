@@ -9,12 +9,13 @@ use super::{Backend, DeviceKey, Discovery, DiscoveryEvent};
 use crate::job::{Document, Job, TEXT};
 use crate::printer::{
     ColorMode, Margins, Media, PrintQuality, Printer, PrinterCapabilities, PrinterDescription,
-    PrinterState, PrinterStatus, Resolution, Sides,
+    PrinterSite, PrinterState, PrinterStatus, Resolution, Sides,
 };
 
 pub struct VirtualBackend {
     resolution: Resolution,
     printers: NonZeroU8,
+    site: PrinterSite,
 }
 
 impl VirtualBackend {
@@ -25,7 +26,13 @@ impl VirtualBackend {
                 y_dpi: dpi,
             },
             printers,
+            site: PrinterSite::default(),
         }
+    }
+
+    pub fn with_site(mut self, site: PrinterSite) -> Self {
+        self.site = site;
+        self
     }
 }
 
@@ -98,11 +105,12 @@ impl Backend for VirtualBackend {
             };
             discovery.publish(DiscoveryEvent::Upsert {
                 key,
-                description: PrinterDescription {
+                description: Box::new(PrinterDescription {
                     name,
                     make_and_model: "RustIPP Builtin Driver".into(),
+                    site: self.site.clone(),
                     capabilities: capabilities.clone(),
-                },
+                }),
                 status: status.clone(),
             });
         }

@@ -19,6 +19,7 @@ pub(crate) fn printer_attributes(
     supports_orientation: bool,
 ) -> Vec<Attribute> {
     let capabilities = &printer.description.capabilities;
+    let site = &printer.description.site;
     let status = &printer.status;
     let effective_state = match status.state {
         PrinterState::Idle if jobs.iter().any(|job| job.state == JobState::Processing) => {
@@ -40,6 +41,13 @@ pub(crate) fn printer_attributes(
     let mut attributes = vec![
         text("printer-name", NAME, &printer.description.name),
         text("printer-info", TEXT, &printer.description.name),
+        text("printer-location", TEXT, &site.location),
+        text("printer-organization", TEXT, &site.organization),
+        text(
+            "printer-organizational-unit",
+            TEXT,
+            &site.organizational_unit,
+        ),
         text(
             "printer-make-and-model",
             TEXT,

@@ -86,7 +86,7 @@ impl PrinterRegistry {
                 } => {
                     let previous = snapshot.printers.get(&id);
                     let configured_at = previous
-                        .filter(|printer| printer.description == description)
+                        .filter(|printer| printer.description == *description)
                         .map_or_else(Instant::now, |printer| printer.configured_at);
                     let queue_name = match &key {
                         DeviceKey::Primary => backend.into(),
@@ -98,7 +98,7 @@ impl PrinterRegistry {
                         device_key: key,
                         resource_path: format!("/ipp/{queue_name}"),
                         discovery_path: format!("/ipp/print/{queue_name}"),
-                        description,
+                        description: *description,
                         configured_at,
                         status,
                     };
@@ -167,9 +167,10 @@ mod tests {
     fn device(name: &str, key: DeviceKey) -> DiscoveryEvent {
         DiscoveryEvent::Upsert {
             key,
-            description: PrinterDescription {
+            description: Box::new(PrinterDescription {
                 name: name.into(),
                 make_and_model: "Test Printer".into(),
+                site: Default::default(),
                 capabilities: PrinterCapabilities {
                     media: Vec::new(),
                     resolutions: Vec::new(),
@@ -179,7 +180,7 @@ mod tests {
                     document_formats: Vec::new(),
                     copies: NonZeroU16::MIN..=NonZeroU16::MIN,
                 },
-            },
+            }),
             status: PrinterStatus {
                 state: PrinterState::Idle,
                 accepting_jobs: true,

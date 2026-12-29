@@ -30,7 +30,7 @@ pub enum DeviceKey {
 pub enum DiscoveryEvent {
     Upsert {
         key: DeviceKey,
-        description: PrinterDescription,
+        description: Box<PrinterDescription>,
         status: PrinterStatus,
     },
     Status {

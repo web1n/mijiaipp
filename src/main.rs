@@ -7,7 +7,7 @@ use std::sync::Arc;
 use clap::Parser;
 use rustipp::backend::VirtualBackend;
 use rustipp::job::Jobs;
-use rustipp::printer::{PrinterRegistry, load_or_create_namespace};
+use rustipp::printer::{PrinterRegistry, PrinterSite, load_or_create_namespace};
 use rustipp::{dnssd, ipp};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -39,6 +39,28 @@ struct Args {
     /// Directory for persistent printer identity
     #[arg(long)]
     state_dir: Option<PathBuf>,
+
+    /// Location shown to IPP and Bonjour clients
+    #[arg(long, default_value = "", value_parser = printer_text::<127>)]
+    printer_location: String,
+
+    /// Organization shown to IPP clients
+    #[arg(long, default_value = "", value_parser = printer_text::<1023>)]
+    printer_organization: String,
+
+    /// Department or organizational unit shown to IPP clients
+    #[arg(long, default_value = "", value_parser = printer_text::<1023>)]
+    printer_organizational_unit: String,
+}
+
+fn printer_text<const LIMIT: usize>(value: &str) -> Result<String, String> {
+    if value.len() > LIMIT {
+        return Err(format!("Printer text must be at most {LIMIT} bytes"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err("Printer text must not contain control characters".into());
+    }
+    Ok(value.into())
 }
 
 #[tokio::main]
@@ -57,7 +79,13 @@ async fn main() -> io::Result<()> {
         })?;
     let registry = PrinterRegistry::new(load_or_create_namespace(&state_dir)?);
     let dpi = NonZeroU16::new(args.virtual_dpi).expect("CLI validates a positive resolution");
-    let backend = Arc::new(VirtualBackend::new(dpi, args.virtual_printers));
+    let backend = Arc::new(VirtualBackend::new(dpi, args.virtual_printers).with_site(
+        PrinterSite {
+            location: args.printer_location,
+            organization: args.printer_organization,
+            organizational_unit: args.printer_organizational_unit,
+        },
+    ));
     let shutdown = CancellationToken::new();
     let mut snapshots = registry.subscribe();
     let discovery = registry.discover(backend.as_ref(), shutdown.clone());

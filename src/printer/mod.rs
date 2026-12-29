@@ -28,7 +28,15 @@ pub struct Printer {
 pub struct PrinterDescription {
     pub name: String,
     pub make_and_model: String,
+    pub site: PrinterSite,
     pub capabilities: PrinterCapabilities,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PrinterSite {
+    pub location: String,
+    pub organization: String,
+    pub organizational_unit: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
