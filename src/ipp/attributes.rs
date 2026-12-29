@@ -9,24 +9,19 @@ use super::wire::{
     Attribute, CHARSET, DATE_TIME, ENUM, INTEGER, KEYWORD, LANGUAGE, MIME, NAME, NO_VALUE, RANGE,
     RESOLUTION, TEXT, URI, Value,
 };
-use crate::job::{Job, JobState, Orientation};
+use crate::job::Orientation;
 
 pub(crate) fn printer_attributes(
     printer: &Printer,
     uri: &str,
     uptime: i32,
-    jobs: &[Job],
+    effective_state: PrinterState,
+    queued_job_count: i32,
     supports_orientation: bool,
 ) -> Vec<Attribute> {
     let capabilities = &printer.description.capabilities;
     let site = &printer.description.site;
     let status = &printer.status;
-    let effective_state = match status.state {
-        PrinterState::Idle if jobs.iter().any(|job| job.state == JobState::Processing) => {
-            PrinterState::Processing
-        }
-        state => state,
-    };
     let (state, reason, message) = match effective_state {
         PrinterState::Idle => (3, "none", "Printer is idle"),
         PrinterState::Processing => (4, "none", "Printer is processing a job"),
@@ -101,11 +96,7 @@ pub(crate) fn printer_attributes(
                 "aborted",
             ],
         ),
-        number(
-            "queued-job-count",
-            INTEGER,
-            jobs.iter().filter(|job| !job.state.terminal()).count() as i32,
-        ),
+        number("queued-job-count", INTEGER, queued_job_count),
         number("printer-up-time", INTEGER, uptime),
         date_time("printer-current-time", Some(OffsetDateTime::now_utc())),
         Attribute::new("page-ranges-supported", Value::boolean(true)),

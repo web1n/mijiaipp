@@ -198,14 +198,24 @@ async fn handle(
         .await;
     }
 
+    let (state, state_changed_at, queued_job_count) = context.jobs.printer_status(printer);
     let mut attributes = printer_attributes(
         printer,
         &context.printer_uri(),
         context.uptime_at(Instant::now()),
-        &context.jobs.list(printer.id),
+        state,
+        queued_job_count,
         supports_orientation(capabilities, document_format),
     );
     attributes.extend([
+        Attribute::new(
+            "printer-state-change-time",
+            Value::number(INTEGER, context.uptime_at(state_changed_at)),
+        ),
+        date_time(
+            "printer-state-change-date-time",
+            context.wall_time(state_changed_at),
+        ),
         Attribute::new(
             "printer-config-change-time",
             Value::number(INTEGER, context.uptime_at(printer.configured_at)),

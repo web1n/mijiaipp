@@ -21,7 +21,17 @@ pub struct Printer {
     pub(crate) discovery_path: String,
     pub description: PrinterDescription,
     pub(crate) configured_at: Instant,
+    pub(crate) state_changed_at: Instant,
     pub status: PrinterStatus,
+}
+
+impl Printer {
+    pub(crate) fn update_status(&mut self, status: PrinterStatus) {
+        if !self.status.same_state(&status) {
+            self.state_changed_at = Instant::now();
+        }
+        self.status = status;
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -103,6 +113,10 @@ pub struct PrinterStatus {
 }
 
 impl PrinterStatus {
+    pub(crate) fn same_state(&self, other: &Self) -> bool {
+        self.state == other.state && self.accepting_jobs == other.accepting_jobs
+    }
+
     pub(crate) fn offline() -> Self {
         Self {
             state: PrinterState::Stopped(StopReason::Offline),

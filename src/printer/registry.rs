@@ -88,6 +88,9 @@ impl PrinterRegistry {
                     let configured_at = previous
                         .filter(|printer| printer.description == *description)
                         .map_or_else(Instant::now, |printer| printer.configured_at);
+                    let state_changed_at = previous
+                        .filter(|printer| printer.status.same_state(&status))
+                        .map_or_else(Instant::now, |printer| printer.state_changed_at);
                     let queue_name = match &key {
                         DeviceKey::Primary => backend.into(),
                         DeviceKey::Named(_) => format!("{backend}/{id}"),
@@ -100,6 +103,7 @@ impl PrinterRegistry {
                         discovery_path: format!("/ipp/print/{queue_name}"),
                         description: *description,
                         configured_at,
+                        state_changed_at,
                         status,
                     };
                     if previous == Some(&printer) {
@@ -118,7 +122,7 @@ impl PrinterRegistry {
                         .printers
                         .get_mut(&id)
                         .unwrap()
-                        .status = status;
+                        .update_status(status);
                 }
                 DiscoveryEvent::Removed { .. } => {
                     if !snapshot.printers.contains_key(&id) {
@@ -149,7 +153,7 @@ impl PrinterRegistry {
             let snapshot = Arc::make_mut(snapshot);
             for printer in snapshot.printers.values_mut() {
                 if printer.backend == backend {
-                    printer.status = offline.clone();
+                    printer.update_status(offline.clone());
                 }
             }
             snapshot.revision += 1;

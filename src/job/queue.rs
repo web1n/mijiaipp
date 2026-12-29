@@ -47,8 +47,13 @@ struct Queue {
 struct State {
     ids: JobIds,
     entries: BTreeMap<i32, Entry>,
-    active_printers: HashMap<Uuid, i32>,
+    printers: HashMap<Uuid, PrinterActivity>,
     stopping: bool,
+}
+
+struct PrinterActivity {
+    active_job: Option<i32>,
+    changed_at: Instant,
 }
 
 struct Entry {
@@ -65,7 +70,7 @@ impl Jobs {
             state: Mutex::new(State {
                 ids: JobIds::new(state_dir),
                 entries: BTreeMap::new(),
-                active_printers: HashMap::new(),
+                printers: HashMap::new(),
                 stopping: false,
             }),
             wake: Notify::new(),
@@ -242,6 +247,27 @@ impl Jobs {
             .collect()
     }
 
+    pub(crate) fn printer_status(&self, printer: &Printer) -> (PrinterState, Instant, i32) {
+        let state = self.0.state.lock().unwrap();
+        let queued = state
+            .entries
+            .values()
+            .filter(|entry| entry.job.printer == printer.id && !entry.job.state.terminal())
+            .count() as i32;
+        let (effective, changed_at) = match state.printers.get(&printer.id) {
+            Some(activity) if printer.status.state == PrinterState::Idle => (
+                if activity.active_job.is_some() {
+                    PrinterState::Processing
+                } else {
+                    PrinterState::Idle
+                },
+                activity.changed_at.max(printer.state_changed_at),
+            ),
+            _ => (printer.status.state, printer.state_changed_at),
+        };
+        (effective, changed_at, queued)
+    }
+
     pub(crate) fn cancel(
         &self,
         printer: Uuid,
@@ -322,10 +348,11 @@ impl Jobs {
     fn schedule(&self, snapshot: &RegistrySnapshot) -> Vec<Work> {
         let mut state = self.0.state.lock().unwrap();
         let State {
-            entries,
-            active_printers,
-            ..
+            entries, printers, ..
         } = &mut *state;
+        printers.retain(|id, activity| {
+            activity.active_job.is_some() || snapshot.printers.contains_key(id)
+        });
         let mut ready = Vec::new();
         for entry in entries.values_mut() {
             if entry.job.state.terminal() {
@@ -349,10 +376,18 @@ impl Jobs {
                 }
                 JobState::Pending
                     if printer.status.state == PrinterState::Idle
-                        && !active_printers.contains_key(&printer.id) =>
+                        && printers
+                            .get(&printer.id)
+                            .is_none_or(|activity| activity.active_job.is_none()) =>
                 {
-                    active_printers.insert(printer.id, entry.job.id);
                     entry.transition(JobState::Processing, "job-printing");
+                    printers.insert(
+                        printer.id,
+                        PrinterActivity {
+                            active_job: Some(entry.job.id),
+                            changed_at: entry.updated,
+                        },
+                    );
                     ready.push(Work {
                         printer: printer.clone(),
                         job: entry.job.clone(),
@@ -368,7 +403,10 @@ impl Jobs {
             .rev()
             .filter(|entry| {
                 entry.job.state.terminal()
-                    && active_printers.get(&entry.job.printer) != Some(&entry.job.id)
+                    && printers
+                        .get(&entry.job.printer)
+                        .and_then(|activity| activity.active_job)
+                        != Some(entry.job.id)
             })
             .skip(MAX_HISTORY)
             .map(|entry| entry.job.id)
@@ -381,7 +419,10 @@ impl Jobs {
 
     fn finish(&self, job: Job, outcome: io::Result<u32>) {
         let mut state = self.0.state.lock().unwrap();
-        state.active_printers.remove(&job.printer);
+        if let Some(activity) = state.printers.get_mut(&job.printer) {
+            activity.active_job = None;
+            activity.changed_at = Instant::now();
+        }
         if let Some(entry) = state.entries.get_mut(&job.id)
             && entry.job.state == JobState::Processing
         {
@@ -520,6 +561,9 @@ mod tests {
         let mut ids = snapshot.printers.keys().copied();
         let first = ids.next().unwrap();
         let second = ids.next().unwrap();
+        let printer = &snapshot.printers[&first];
+        let initial_status = jobs.printer_status(printer);
+        assert_eq!(initial_status.0, PrinterState::Idle);
         let owner = JobOwner {
             address: "127.0.0.1".parse().unwrap(),
             name: "test".into(),
@@ -551,6 +595,9 @@ mod tests {
             );
         }
         let active = jobs.schedule(&snapshot);
+        let processing_status = jobs.printer_status(printer);
+        assert_eq!(processing_status.0, PrinterState::Processing);
+        assert!(processing_status.1 >= initial_status.1);
         assert_eq!(
             active.iter().map(|work| work.job.id).collect::<Vec<_>>(),
             [submitted[0].id, submitted[2].id]
@@ -562,8 +609,12 @@ mod tests {
         jobs.cancel(first, submitted[0].id, &owner).unwrap();
         assert!(active[0].cancellation.is_cancelled());
         assert!(jobs.schedule(&snapshot).is_empty());
+        assert_eq!(jobs.printer_status(printer).1, processing_status.1);
 
         jobs.finish(active[0].job.clone(), Ok(1));
+        let idle_status = jobs.printer_status(printer);
+        assert_eq!(idle_status.0, PrinterState::Idle);
+        assert!(idle_status.1 >= processing_status.1);
         let next = jobs.schedule(&snapshot);
         assert_eq!(
             next.iter().map(|work| work.job.id).collect::<Vec<_>>(),
