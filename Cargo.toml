@@ -17,3 +17,4 @@ http-body-util = "0.1"
 httpdate = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+mdns-sd = { version = "0.21", default-features = false, features = ["async"] }

@@ -35,6 +35,7 @@ pub struct PrinterCapabilities {
     pub resolutions: Vec<Resolution>,
     pub color_modes: Vec<ColorMode>,
     pub sides: Vec<Sides>,
+    pub document_formats: Vec<String>,
     pub copies: RangeInclusive<NonZeroU16>,
 }
 

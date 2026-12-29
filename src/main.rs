@@ -1,12 +1,12 @@
 use std::io::{self, Write};
 use std::net::SocketAddr;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU8, NonZeroU16};
 use std::path::PathBuf;
 
 use clap::Parser;
 use rustipp::backend::VirtualBackend;
-use rustipp::ipp;
 use rustipp::printer::{PrinterRegistry, load_or_create_namespace};
+use rustipp::{dnssd, ipp};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -22,9 +22,17 @@ struct Args {
     #[arg(long, default_value = "300")]
     virtual_dpi: NonZeroU16,
 
+    /// Number of independent virtual printers
+    #[arg(long, default_value = "1")]
+    virtual_printers: NonZeroU8,
+
     /// IPP listen address
     #[arg(long, default_value = "127.0.0.1:8631")]
     listen: SocketAddr,
+
+    /// Disable DNS-SD publishing on a LAN listener
+    #[arg(long)]
+    no_dnssd: bool,
 
     /// Directory for persistent printer identity
     #[arg(long)]
@@ -46,7 +54,7 @@ async fn main() -> io::Result<()> {
             io::Error::other("Use --state-dir when the local data directory is unavailable")
         })?;
     let registry = PrinterRegistry::new(load_or_create_namespace(&state_dir)?);
-    let backend = VirtualBackend::new(args.virtual_dpi);
+    let backend = VirtualBackend::new(args.virtual_dpi, args.virtual_printers);
     let shutdown = CancellationToken::new();
     let mut snapshots = registry.subscribe();
     let discovery = registry.discover(&backend, shutdown.clone());
@@ -73,7 +81,7 @@ async fn main() -> io::Result<()> {
             result = snapshots.changed() => result.map_err(io::Error::other)?,
         }
         let listener = TcpListener::bind(args.listen).await?;
-        let server = ipp::serve(listener, &registry, shutdown.clone());
+        let server = serve(listener, &registry, shutdown.clone(), !args.no_dnssd);
         tokio::pin!(server);
         tokio::select! {
             result = &mut discovery => return discovery_ended(result),
@@ -88,6 +96,31 @@ async fn main() -> io::Result<()> {
     shutdown.cancel();
     discovery.await?;
     result
+}
+
+async fn serve(
+    listener: TcpListener,
+    registry: &PrinterRegistry,
+    shutdown: CancellationToken,
+    publish: bool,
+) -> io::Result<()> {
+    let address = listener.local_addr()?;
+    if !publish || address.ip().is_loopback() {
+        return ipp::serve(listener, registry, shutdown).await;
+    }
+
+    let http = async {
+        let result = ipp::serve(listener, registry, shutdown.clone()).await;
+        shutdown.cancel();
+        result
+    };
+    let discovery = async {
+        let result = dnssd::publish(address, registry, shutdown.clone()).await;
+        shutdown.cancel();
+        result
+    };
+    let (http, discovery) = tokio::join!(http, discovery);
+    discovery.and(http)
 }
 
 fn discovery_ended(result: io::Result<()>) -> io::Result<()> {

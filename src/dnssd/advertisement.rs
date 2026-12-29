@@ -1,0 +1,92 @@
+use crate::printer::{ColorMode, Printer, Sides};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Advertisement {
+    pub instance: String,
+    pub suffix: u32,
+    pub hostname: String,
+    pub txt: Vec<(&'static str, String)>,
+}
+
+impl Advertisement {
+    pub fn new(printer: &Printer, instance: String, suffix: u32) -> Self {
+        let capabilities = &printer.description.capabilities;
+        let mut pdl = String::new();
+        for format in &capabilities.document_formats {
+            if format == "application/octet-stream" || format.is_empty() {
+                continue;
+            }
+            if pdl.len() + usize::from(!pdl.is_empty()) + format.len() > 251 {
+                break;
+            }
+            if !pdl.is_empty() {
+                pdl.push(',');
+            }
+            pdl.push_str(format);
+        }
+        Self {
+            instance,
+            suffix,
+            hostname: format!("rustipp-{}.local.", printer.id.simple()),
+            txt: vec![
+                ("rp", printer.resource_path.trim_start_matches('/').into()),
+                ("txtvers", "1".into()),
+                ("UUID", printer.id.to_string()),
+                (
+                    "ty",
+                    truncate(&printer.description.make_and_model, 252).into(),
+                ),
+                (
+                    "Color",
+                    flag(capabilities.color_modes.contains(&ColorMode::Color)),
+                ),
+                (
+                    "Duplex",
+                    flag(
+                        capabilities
+                            .sides
+                            .iter()
+                            .any(|sides| *sides != Sides::OneSided),
+                    ),
+                ),
+                ("pdl", pdl),
+            ],
+        }
+    }
+}
+
+pub(super) fn instance_name(name: &str, suffix: u32) -> String {
+    let mut name = name.trim().replace(char::is_control, " ");
+    if name.is_empty() {
+        name = "Printer".into();
+    }
+    let suffix = if suffix <= 1 {
+        String::new()
+    } else {
+        format!(" ({suffix})")
+    };
+    format!("{}{suffix}", truncate(&name, 63 - suffix.len()))
+}
+
+fn flag(value: bool) -> String {
+    if value { "T" } else { "F" }.into()
+}
+
+fn truncate(value: &str, limit: usize) -> &str {
+    &value[..value.floor_char_boundary(limit)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_labels_keep_the_conflict_suffix_and_fit_the_dns_limit() {
+        let original = "虚拟打印机".repeat(8);
+        let instance = instance_name(&original, 2);
+        assert!(instance.len() <= 63);
+        let prefix = instance.strip_suffix(" (2)").unwrap();
+        assert!(original.starts_with(prefix));
+        assert_eq!(instance_name(" \n ", 1), "Printer");
+    }
+}

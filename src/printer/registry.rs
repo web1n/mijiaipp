@@ -168,6 +168,7 @@ mod tests {
                     resolutions: Vec::new(),
                     color_modes: Vec::new(),
                     sides: Vec::new(),
+                    document_formats: Vec::new(),
                     copies: NonZeroU16::MIN..=NonZeroU16::MIN,
                 },
             },

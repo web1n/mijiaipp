@@ -131,8 +131,16 @@ fn handle(
     }
 
     if let Some(format) = attribute(operation, "document-format") {
-        required_string(format, "document-format", MIME)?;
-        return Ok(unsupported(FORMAT_UNSUPPORTED, [format.clone()]));
+        let mime = required_string(format, "document-format", MIME)?;
+        if !printer
+            .description
+            .capabilities
+            .document_formats
+            .iter()
+            .any(|supported| supported == mime)
+        {
+            return Ok(unsupported(FORMAT_UNSUPPORTED, [format.clone()]));
+        }
     }
     if request.code == VALIDATE_JOB {
         return validate(operation, template, &printer.description.capabilities);

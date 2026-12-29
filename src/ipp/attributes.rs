@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use crate::printer::{ColorMode, Media, Printer, PrinterState, Resolution, Sides, StopReason};
 
 use super::wire::{
-    Attribute, CHARSET, ENUM, INTEGER, KEYWORD, LANGUAGE, NAME, RANGE, RESOLUTION, TEXT, URI, Value,
+    Attribute, CHARSET, ENUM, INTEGER, KEYWORD, LANGUAGE, MIME, NAME, RANGE, RESOLUTION, TEXT, URI,
+    Value,
 };
 use super::{GET_PRINTER_ATTRIBUTES, VALIDATE_JOB};
 
@@ -78,6 +79,16 @@ pub(crate) fn printer_attributes(printer: &Printer, uri: &str, uptime: i32) -> V
             ],
         ),
     ];
+    if let Some(format) = capabilities.document_formats.first() {
+        attributes.extend([
+            text("document-format-default", MIME, format),
+            strings(
+                "document-format-supported",
+                MIME,
+                capabilities.document_formats.iter().map(String::as_str),
+            ),
+        ]);
+    }
     if let Some(media) = capabilities.media.first() {
         let ready = capabilities
             .media

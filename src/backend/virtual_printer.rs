@@ -1,5 +1,5 @@
 use std::io;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU8, NonZeroU16};
 
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
@@ -12,15 +12,17 @@ use crate::printer::{
 
 pub struct VirtualBackend {
     resolution: Resolution,
+    printers: NonZeroU8,
 }
 
 impl VirtualBackend {
-    pub fn new(dpi: NonZeroU16) -> Self {
+    pub fn new(dpi: NonZeroU16, printers: NonZeroU8) -> Self {
         Self {
             resolution: Resolution {
                 x_dpi: dpi,
                 y_dpi: dpi,
             },
+            printers,
         }
     }
 }
@@ -50,26 +52,38 @@ impl Backend for VirtualBackend {
                 margins: Margins::default(),
             },
         ];
-        let ready_media = media.iter().map(|medium| medium.key.clone()).collect();
-        discovery.publish(DiscoveryEvent::Upsert {
-            key: DeviceKey::Primary,
-            description: PrinterDescription {
-                name: "Virtual Printer".into(),
-                make_and_model: "rustipp Virtual Printer".into(),
-                capabilities: PrinterCapabilities {
-                    media,
-                    resolutions: vec![self.resolution],
-                    color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
-                    sides: vec![Sides::OneSided],
-                    copies: NonZeroU16::MIN..=NonZeroU16::new(99).unwrap(),
+        let status = PrinterStatus {
+            state: PrinterState::Idle,
+            accepting_jobs: true,
+            ready_media: media.iter().map(|medium| medium.key.clone()).collect(),
+        };
+        let capabilities = PrinterCapabilities {
+            media,
+            resolutions: vec![self.resolution],
+            color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
+            sides: vec![Sides::OneSided],
+            document_formats: Vec::new(),
+            copies: NonZeroU16::MIN..=NonZeroU16::new(99).unwrap(),
+        };
+        for index in 1..=self.printers.get() {
+            let (key, name) = if index == 1 {
+                (DeviceKey::Primary, "Virtual Printer".into())
+            } else {
+                (
+                    DeviceKey::Named(index.to_string()),
+                    format!("Virtual Printer {index}"),
+                )
+            };
+            discovery.publish(DiscoveryEvent::Upsert {
+                key,
+                description: PrinterDescription {
+                    name,
+                    make_and_model: "rustipp Virtual Printer".into(),
+                    capabilities: capabilities.clone(),
                 },
-            },
-            status: PrinterStatus {
-                state: PrinterState::Idle,
-                accepting_jobs: true,
-                ready_media,
-            },
-        });
+                status: status.clone(),
+            });
+        }
         shutdown.cancelled().await;
         Ok(())
     }
