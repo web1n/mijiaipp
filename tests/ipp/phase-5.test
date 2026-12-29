@@ -1,0 +1,156 @@
+{
+    NAME "Submit a two-page text job with two copies"
+    OPERATION Print-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR name requesting-user-name $user
+    ATTR name job-name "Text lifecycle"
+    ATTR mimeMediaType document-format text/plain
+    GROUP job
+    ATTR integer copies 2
+    FILE $filename
+    STATUS successful-ok
+    EXPECT job-id DEFINE-VALUE direct-id
+    EXPECT job-uri DEFINE-VALUE direct-uri
+    EXPECT job-state WITH-VALUE 3
+}
+{
+    NAME "Get-Job-Attributes via job URI after virtual completion"
+    OPERATION Get-Job-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri job-uri $direct-uri
+    STATUS successful-ok
+    EXPECT job-state WITH-VALUE 9 REPEAT-NO-MATCH REPEAT-LIMIT 10
+    EXPECT job-impressions-completed WITH-VALUE 4
+}
+{
+    NAME "List completed jobs"
+    OPERATION Get-Jobs
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR name requesting-user-name $user
+    ATTR boolean my-jobs true
+    ATTR keyword which-jobs completed
+    ATTR keyword requested-attributes job-id,job-uri,job-state
+    STATUS successful-ok
+    EXPECT job-id WITH-VALUE $direct-id
+    EXPECT !job-name
+}
+{
+    NAME "Create a job that waits for its document"
+    OPERATION Create-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR name requesting-user-name $user
+    STATUS successful-ok
+    EXPECT job-id DEFINE-VALUE held-id
+    EXPECT job-state WITH-VALUE 4
+}
+{
+    NAME "Upload a document without sealing the job"
+    OPERATION Send-Document
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $held-id
+    ATTR name requesting-user-name $user
+    ATTR mimeMediaType document-format text/plain
+    ATTR boolean last-document false
+    FILE $filename
+    STATUS successful-ok
+    EXPECT job-state WITH-VALUE 4
+}
+{
+    NAME "Reject a second document in a single-document job"
+    OPERATION Send-Document
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $held-id
+    ATTR name requesting-user-name $user
+    ATTR mimeMediaType document-format text/plain
+    ATTR boolean last-document true
+    FILE $filename
+    STATUS server-error-multiple-document-jobs-not-supported
+}
+{
+    NAME "Close the uploaded job"
+    OPERATION Close-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $held-id
+    ATTR name requesting-user-name $user
+    STATUS successful-ok
+}
+{
+    NAME "Cancel a closed job before completion"
+    OPERATION Cancel-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $held-id
+    ATTR name requesting-user-name $user
+    STATUS successful-ok
+}
+{
+    NAME "Read the canceled job and its reason"
+    OPERATION Get-Job-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $held-id
+    STATUS successful-ok
+    EXPECT job-state WITH-VALUE 7
+    EXPECT job-state-reasons WITH-VALUE job-canceled-by-user
+}
+{
+    NAME "Create an empty job for final document signaling"
+    OPERATION Create-Job
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR name requesting-user-name $user
+    STATUS successful-ok
+    EXPECT job-id DEFINE-VALUE empty-id
+    EXPECT job-state WITH-VALUE 4
+}
+{
+    NAME "Close an empty job with last-document and no payload"
+    OPERATION Send-Document
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $empty-id
+    ATTR name requesting-user-name $user
+    ATTR boolean last-document true
+    STATUS successful-ok
+    EXPECT job-state WITH-VALUE 9
+}
+{
+    NAME "Empty job kept zero documents and impressions"
+    OPERATION Get-Job-Attributes
+    GROUP operation
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR integer job-id $empty-id
+    STATUS successful-ok
+    EXPECT number-of-documents WITH-VALUE 0
+    EXPECT job-impressions-completed WITH-VALUE 0
+}

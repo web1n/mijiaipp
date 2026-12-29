@@ -1,26 +1,36 @@
 use std::time::Instant;
 
+use tokio::io::AsyncRead;
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use crate::job::{Job, JobOwner, JobState, QueueError};
-use crate::printer::Printer;
+use crate::job::{Job, JobOwner, JobState, PrintSettings, QueueError, UploadError};
+use crate::printer::{Printer, PrinterCapabilities};
 
-use super::VALIDATE_JOB;
-use super::attributes::text;
+use super::attributes::{
+    color_name, media_collection_matches, media_name, resolution_matches, sides_name, text,
+};
 use super::wire::{Attribute, BOOLEAN, ENUM, Group, INTEGER, JOB, KEYWORD, MIME, NAME, URI, Value};
 use super::{
-    BAD_REQUEST, GET_PRINTER_ATTRIBUTES, NOT_FOUND, OK, OPERATION_UNSUPPORTED, OperationResponse,
-    RequestContext, attribute, required_string, target_uri, unsupported,
+    BAD_REQUEST, COMPRESSION_UNSUPPORTED, FORMAT_UNSUPPORTED, GET_PRINTER_ATTRIBUTES, NOT_FOUND,
+    OK, OPERATION_UNSUPPORTED, OperationResponse, RequestContext, VALIDATE_JOB, attribute,
+    required_string, target_uri, unsupported, validate,
 };
 
+pub const PRINT_JOB: u16 = 0x0002;
+pub const CREATE_JOB: u16 = 0x0005;
+pub const SEND_DOCUMENT: u16 = 0x0006;
 const CANCEL_JOB: u16 = 0x0008;
 const GET_JOB_ATTRIBUTES: u16 = 0x0009;
 const GET_JOBS: u16 = 0x000a;
 const CANCEL_MY_JOBS: u16 = 0x0039;
 const CLOSE_JOB: u16 = 0x003b;
 
-pub const OPERATIONS: [u16; 7] = [
+pub const OPERATIONS: [u16; 10] = [
+    PRINT_JOB,
     VALIDATE_JOB,
+    CREATE_JOB,
+    SEND_DOCUMENT,
     CANCEL_JOB,
     GET_JOB_ATTRIBUTES,
     GET_JOBS,
@@ -31,8 +41,11 @@ pub const OPERATIONS: [u16; 7] = [
 
 const FORBIDDEN: u16 = 0x0401;
 const NOT_POSSIBLE: u16 = 0x0404;
+const TOO_LARGE: u16 = 0x0408;
 const INTERNAL_ERROR: u16 = 0x0500;
+const NOT_ACCEPTING_JOBS: u16 = 0x0506;
 const BUSY: u16 = 0x0507;
+const JOB_CANCELED: u16 = 0x0508;
 const MULTIPLE_DOCUMENTS: u16 = 0x0509;
 
 pub(super) fn target(
@@ -42,7 +55,10 @@ pub(super) fn target(
     context: &RequestContext<'_>,
 ) -> Result<Option<i32>, u16> {
     let attr = &operation[2];
-    let job_op = matches!(code, CLOSE_JOB | CANCEL_JOB | GET_JOB_ATTRIBUTES);
+    let job_op = matches!(
+        code,
+        SEND_DOCUMENT | CLOSE_JOB | CANCEL_JOB | GET_JOB_ATTRIBUTES
+    );
     let path = printer.resource_path.as_str();
     if attr.name == "job-uri" && job_op {
         if attribute(operation, "job-id").is_some() {
@@ -83,14 +99,49 @@ pub(super) fn target(
     Ok(None)
 }
 
-pub(super) fn printer_operation(
+pub(super) async fn printer_operation(
     code: u16,
     operation: &[Attribute],
+    template: &[Attribute],
     printer: &Printer,
     context: &RequestContext<'_>,
+    document: &mut (impl AsyncRead + Unpin),
 ) -> Result<OperationResponse, u16> {
     let owner = owner(operation, context)?;
+    let capabilities = &printer.description.capabilities;
     match code {
+        PRINT_JOB | CREATE_JOB => {
+            if !printer.status.accepting_jobs || capabilities.document_formats.is_empty() {
+                return Err(NOT_ACCEPTING_JOBS);
+            }
+            let (status, mut groups) = validate(operation, template, capabilities)?;
+            if status >= 0x0400 {
+                return Ok((status, groups));
+            }
+            let name = optional_string(operation, "job-name", NAME, 255)?
+                .unwrap_or("Untitled")
+                .to_owned();
+            let settings = settings(template, capabilities, &groups);
+            let document = if code == PRINT_JOB {
+                let format = format(operation, capabilities)?;
+                Some(
+                    context
+                        .jobs
+                        .spool(document, format, &CancellationToken::new())
+                        .await
+                        .map_err(upload_error)?
+                        .ok_or(BAD_REQUEST)?,
+                )
+            } else {
+                None
+            };
+            let job = context
+                .jobs
+                .create(printer.id, name, owner, settings, document)
+                .map_err(queue_error)?;
+            groups.push(submission_group(&job, printer, context));
+            Ok((status, groups))
+        }
         GET_JOBS => {
             let scope =
                 optional_string(operation, "which-jobs", KEYWORD, 255)?.unwrap_or("not-completed");
@@ -162,12 +213,13 @@ pub(super) fn printer_operation(
     }
 }
 
-pub(super) fn job_operation(
+pub(super) async fn job_operation(
     code: u16,
     operation: &[Attribute],
     printer: &Printer,
     context: &RequestContext<'_>,
     id: i32,
+    document: &mut (impl AsyncRead + Unpin),
 ) -> Result<OperationResponse, u16> {
     let owner = owner(operation, context)?;
     let jobs = context.jobs;
@@ -191,6 +243,32 @@ pub(super) fn job_operation(
             jobs.close(printer.id, id, &owner).map_err(queue_error)?;
             Ok((OK, Vec::new()))
         }
+        SEND_DOCUMENT => {
+            let last = boolean(operation, "last-document")?.ok_or(BAD_REQUEST)?;
+            if let Some(compression) = attribute(operation, "compression")
+                && required_string(compression, "compression", KEYWORD)? != "none"
+            {
+                return Ok(unsupported(COMPRESSION_UNSUPPORTED, [compression.clone()]));
+            }
+            let format = match format(operation, &printer.description.capabilities) {
+                Err(FORMAT_UNSUPPORTED) if attribute(operation, "document-format").is_some() => {
+                    return Ok(unsupported(
+                        FORMAT_UNSUPPORTED,
+                        [attribute(operation, "document-format").unwrap().clone()],
+                    ));
+                }
+                result => result?,
+            };
+            let upload = jobs
+                .begin_upload(printer.id, id, &owner)
+                .map_err(queue_error)?;
+            let document = jobs
+                .spool(document, format, &upload.cancellation)
+                .await
+                .map_err(upload_error)?;
+            let job = jobs.attach(&upload, document, last).map_err(queue_error)?;
+            Ok((OK, vec![submission_group(&job, printer, context)]))
+        }
         _ => Err(OPERATION_UNSUPPORTED),
     }
 }
@@ -202,6 +280,22 @@ fn owner(operation: &[Attribute], context: &RequestContext<'_>) -> Result<JobOwn
             .unwrap_or("anonymous")
             .into(),
     })
+}
+
+fn format(operation: &[Attribute], capabilities: &PrinterCapabilities) -> Result<String, u16> {
+    if let Some(format) = optional_string(operation, "document-format", MIME, 255)? {
+        return capabilities
+            .document_formats
+            .iter()
+            .find(|supported| supported.as_str() == format)
+            .cloned()
+            .ok_or(FORMAT_UNSUPPORTED);
+    }
+    capabilities
+        .document_formats
+        .first()
+        .cloned()
+        .ok_or(FORMAT_UNSUPPORTED)
 }
 
 fn optional_string<'a>(
@@ -255,6 +349,54 @@ fn requested<'a>(operation: &'a [Attribute], defaults: &[&'a str]) -> Result<Vec
         .unwrap_or_else(|| Ok(defaults.to_vec()))
 }
 
+fn settings(
+    template: &[Attribute],
+    caps: &PrinterCapabilities,
+    rejected: &[Group],
+) -> PrintSettings {
+    let value = |name| {
+        if rejected
+            .iter()
+            .any(|group| attribute(&group.attributes, name).is_some())
+        {
+            None
+        } else {
+            attribute(template, name).and_then(Attribute::single)
+        }
+    };
+    let media = caps.media.iter().find(|media| {
+        value("media").and_then(|v| v.as_str(KEYWORD)) == Some(media_name(media))
+            || matches!(value("media-col"), Some(Value::Collection(members)) if media_collection_matches(media, members))
+    }).or_else(|| caps.media.first()).map(|media| media.key.clone());
+    PrintSettings {
+        copies: value("copies")
+            .and_then(positive_number)
+            .and_then(|n| u16::try_from(n).ok())
+            .unwrap_or(caps.copies.start().get()),
+        media,
+        resolution: caps
+            .resolutions
+            .iter()
+            .find(|dpi| value("printer-resolution").is_some_and(|v| resolution_matches(**dpi, v)))
+            .or_else(|| caps.resolutions.first())
+            .copied(),
+        color: caps
+            .color_modes
+            .iter()
+            .find(|mode| {
+                value("print-color-mode").and_then(|v| v.as_str(KEYWORD)) == Some(color_name(mode))
+            })
+            .or_else(|| caps.color_modes.first())
+            .copied(),
+        sides: caps
+            .sides
+            .iter()
+            .find(|sides| value("sides").and_then(|v| v.as_str(KEYWORD)) == Some(sides_name(sides)))
+            .or_else(|| caps.sides.first())
+            .copied(),
+    }
+}
+
 fn queue_error(error: QueueError) -> u16 {
     match error {
         QueueError::Busy => BUSY,
@@ -264,6 +406,18 @@ fn queue_error(error: QueueError) -> u16 {
         QueueError::MultipleDocuments => MULTIPLE_DOCUMENTS,
         QueueError::Io(error) => {
             warn!(%error, "Unable to allocate job ID");
+            INTERNAL_ERROR
+        }
+    }
+}
+
+fn upload_error(error: UploadError) -> u16 {
+    match error {
+        UploadError::TooLarge => TOO_LARGE,
+        UploadError::Busy => BUSY,
+        UploadError::Canceled => JOB_CANCELED,
+        UploadError::Io(error) => {
+            warn!(%error, "Unable to spool document");
             INTERNAL_ERROR
         }
     }

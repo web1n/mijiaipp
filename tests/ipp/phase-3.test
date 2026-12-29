@@ -12,11 +12,11 @@
     EXPECT printer-uri-supported WITH-VALUE $uri
     EXPECT printer-name OF-TYPE name WITH-VALUE "Virtual Printer"
     EXPECT printer-state OF-TYPE enum WITH-VALUE 3
-    EXPECT printer-is-accepting-jobs OF-TYPE boolean WITH-VALUE false
-    EXPECT operations-supported OF-TYPE enum COUNT 7
+    EXPECT printer-is-accepting-jobs OF-TYPE boolean WITH-VALUE true
+    EXPECT operations-supported OF-TYPE enum COUNT 10
     EXPECT media-col-database OF-TYPE collection COUNT 2
     EXPECT printer-resolution-supported OF-TYPE resolution WITH-VALUE 300dpi
-    EXPECT !document-format-supported
+    EXPECT document-format-supported WITH-VALUE text/plain
 }
 {
     NAME "Filter requested attributes in IPP 1.1"
@@ -98,7 +98,7 @@
 }
 {
     NAME "Reject unsupported job operations"
-    OPERATION Create-Job
+    OPERATION Print-URI
     GROUP operation-attributes-tag
     ATTR charset attributes-charset utf-8
     ATTR naturalLanguage attributes-natural-language en

@@ -11,7 +11,7 @@ pub const TEXT: &str = "text/plain";
 const MAX_DOCUMENT: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug)]
-pub enum UploadError {
+pub(crate) enum UploadError {
     Io(io::Error),
     Busy,
     TooLarge,
@@ -21,11 +21,11 @@ pub enum UploadError {
 pub struct Document {
     pub format: String,
     pub bytes: u64,
-    pub file: File,
+    pub(crate) file: File,
     _permit: OwnedSemaphorePermit,
 }
 
-pub async fn spool(
+pub(crate) async fn spool(
     directory: &Path,
     slots: Arc<Semaphore>,
     reader: &mut (impl AsyncRead + Unpin),
@@ -66,7 +66,7 @@ pub async fn spool(
     }))
 }
 
-pub async fn text_pages(file: &mut File) -> io::Result<u32> {
+pub(crate) async fn text_pages(file: &mut File) -> io::Result<u32> {
     let mut buffer = [0; 8196];
     let mut tail = 0;
     let mut pages: u32 = 0;

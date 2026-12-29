@@ -11,10 +11,10 @@ use uuid::Uuid;
 use crate::printer::{ColorMode, Resolution, Sides};
 
 pub use document::{Document, TEXT};
-pub use document::{UploadError, text_pages};
+pub(crate) use document::{UploadError, text_pages};
 pub use queue::Jobs;
-pub const HELD_TIMEOUT_SECS: u64 = 60;
-pub use queue::QueueError;
+pub(crate) const HELD_TIMEOUT_SECS: u64 = 60;
+pub(crate) use queue::QueueError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
@@ -65,7 +65,7 @@ pub struct Job {
     pub document_format: Option<String>,
 }
 
-pub struct Upload {
+pub(crate) struct Upload {
     jobs: Jobs,
     id: i32,
     pub cancellation: CancellationToken,

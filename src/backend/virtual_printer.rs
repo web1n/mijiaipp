@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use super::{Backend, DeviceKey, Discovery, DiscoveryEvent};
-use crate::job::{Document, Job};
+use crate::job::{Document, Job, TEXT};
 use crate::printer::{
     ColorMode, Margins, Media, Printer, PrinterCapabilities, PrinterDescription, PrinterState,
     PrinterStatus, Resolution, Sides,
@@ -70,7 +70,7 @@ impl Backend for VirtualBackend {
             resolutions: vec![self.resolution],
             color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
             sides: vec![Sides::OneSided],
-            document_formats: Vec::new(),
+            document_formats: vec![TEXT.into()],
             copies: NonZeroU16::MIN..=NonZeroU16::new(99).unwrap(),
         };
         for index in 1..=self.printers.get() {

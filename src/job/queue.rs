@@ -25,7 +25,7 @@ const QUEUE_TIMEOUT: Duration = Duration::from_secs(300);
 const PRINT_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
-pub enum QueueError {
+pub(crate) enum QueueError {
     Busy,
     NotFound,
     Forbidden,
@@ -74,7 +74,7 @@ impl Jobs {
         }))
     }
 
-    pub async fn spool(
+    pub(crate) async fn spool(
         &self,
         reader: &mut (impl AsyncRead + Unpin),
         format: String,
@@ -90,7 +90,7 @@ impl Jobs {
         .await
     }
 
-    pub fn create(
+    pub(crate) fn create(
         &self,
         printer: Uuid,
         name: String,
@@ -149,7 +149,7 @@ impl Jobs {
         Ok(job)
     }
 
-    pub fn begin_upload(
+    pub(crate) fn begin_upload(
         &self,
         printer: Uuid,
         id: i32,
@@ -172,13 +172,13 @@ impl Jobs {
         })
     }
 
-    pub fn release_upload(&self, id: i32) {
+    pub(crate) fn release_upload(&self, id: i32) {
         if let Some(entry) = self.0.state.lock().unwrap().entries.get_mut(&id) {
             entry.receiving = false;
         }
     }
 
-    pub fn attach(
+    pub(crate) fn attach(
         &self,
         upload: &Upload,
         document: Option<Document>,
@@ -211,7 +211,7 @@ impl Jobs {
         Ok(job)
     }
 
-    pub fn close(&self, printer: Uuid, id: i32, owner: &JobOwner) -> Result<(), QueueError> {
+    pub(crate) fn close(&self, printer: Uuid, id: i32, owner: &JobOwner) -> Result<(), QueueError> {
         let mut state = self.0.state.lock().unwrap();
         let entry = state.entry(printer, id)?;
         entry.authorize(owner)?;
@@ -223,11 +223,11 @@ impl Jobs {
         Ok(())
     }
 
-    pub fn get(&self, printer: Uuid, id: i32) -> Result<Job, QueueError> {
+    pub(crate) fn get(&self, printer: Uuid, id: i32) -> Result<Job, QueueError> {
         Ok(self.0.state.lock().unwrap().entry(printer, id)?.job.clone())
     }
 
-    pub fn list(&self, printer: Uuid) -> Vec<Job> {
+    pub(crate) fn list(&self, printer: Uuid) -> Vec<Job> {
         self.0
             .state
             .lock()
@@ -239,11 +239,16 @@ impl Jobs {
             .collect()
     }
 
-    pub fn cancel(&self, printer: Uuid, id: i32, owner: &JobOwner) -> Result<(), QueueError> {
+    pub(crate) fn cancel(
+        &self,
+        printer: Uuid,
+        id: i32,
+        owner: &JobOwner,
+    ) -> Result<(), QueueError> {
         self.cancel_many(printer, Some(&[id]), owner)
     }
 
-    pub fn cancel_many(
+    pub(crate) fn cancel_many(
         &self,
         printer: Uuid,
         ids: Option<&[i32]>,

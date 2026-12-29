@@ -103,15 +103,19 @@ async fn handle(
         return Err(OPERATION_UNSUPPORTED);
     }
     let groups = wire::decode_groups(&mut payload).map_err(|_| BAD_REQUEST)?;
-    if !document_empty(document).await? {
+    if !matches!(request.code, jobs::PRINT_JOB | jobs::SEND_DOCUMENT)
+        && !document_empty(document).await?
+    {
         return Err(BAD_REQUEST);
     }
 
     let (operation, template) = match groups.as_slice() {
         [operation] if operation.tag == OPERATION => (&operation.attributes[..], &[][..]),
         [operation, template]
-            if request.code == VALIDATE_JOB
-                && operation.tag == OPERATION
+            if matches!(
+                request.code,
+                VALIDATE_JOB | jobs::PRINT_JOB | jobs::CREATE_JOB
+            ) && operation.tag == OPERATION
                 && template.tag == JOB =>
         {
             (&operation.attributes[..], &template.attributes[..])
@@ -133,7 +137,7 @@ async fn handle(
     let authority = context.authority;
     let target = jobs::target(request.code, operation, printer, context)?;
     if let Some(id) = target {
-        return jobs::job_operation(request.code, operation, printer, context, id);
+        return jobs::job_operation(request.code, operation, printer, context, id, document).await;
     }
 
     if let Some(format) = attribute(operation, "document-format") {
@@ -152,7 +156,15 @@ async fn handle(
         return validate(operation, template, &printer.description.capabilities);
     }
     if request.code != GET_PRINTER_ATTRIBUTES {
-        return jobs::printer_operation(request.code, operation, printer, context);
+        return jobs::printer_operation(
+            request.code,
+            operation,
+            template,
+            printer,
+            context,
+            document,
+        )
+        .await;
     }
 
     let mut attributes = printer_attributes(
