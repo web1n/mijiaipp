@@ -1,0 +1,261 @@
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::Arc;
+
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use tracing::info;
+use uuid::Uuid;
+
+use super::{Printer, PrinterStatus};
+use crate::backend::{Backend, DeviceKey, Discovery, DiscoveryEvent};
+
+#[derive(Clone)]
+pub struct PrinterRegistry {
+    namespace: Uuid,
+    snapshots: watch::Sender<Arc<RegistrySnapshot>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RegistrySnapshot {
+    pub revision: u64,
+    pub printers: BTreeMap<Uuid, Printer>,
+}
+
+impl PrinterRegistry {
+    pub fn new(namespace: Uuid) -> Self {
+        let (snapshots, _) = watch::channel(Arc::new(RegistrySnapshot::default()));
+        Self {
+            namespace,
+            snapshots,
+        }
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Arc<RegistrySnapshot>> {
+        self.snapshots.subscribe()
+    }
+
+    pub async fn discover(
+        &self,
+        backend: &dyn Backend,
+        shutdown: CancellationToken,
+    ) -> io::Result<()> {
+        let name = backend.name();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Backend name must contain only lowercase letters, digits or hyphens",
+            ));
+        }
+
+        let discovery = Discovery {
+            registry: self.clone(),
+            backend: name,
+        };
+        let result = backend.discover(discovery, shutdown.clone()).await;
+        if !shutdown.is_cancelled() {
+            self.mark_backend_offline(name);
+        }
+        result
+    }
+
+    pub(crate) fn apply(&self, backend: &'static str, event: DiscoveryEvent) {
+        let backend_namespace = Uuid::new_v5(&self.namespace, backend.as_bytes());
+        let key = match &event {
+            DiscoveryEvent::Upsert { key, .. }
+            | DiscoveryEvent::Status { key, .. }
+            | DiscoveryEvent::Removed { key } => key,
+        };
+        let id = match key {
+            DeviceKey::Primary => Uuid::new_v5(&backend_namespace, b""),
+            DeviceKey::Named(key) => {
+                Uuid::new_v5(&backend_namespace, format!("device:{key}").as_bytes())
+            }
+        };
+        let changed = self.snapshots.send_if_modified(|snapshot| {
+            match event {
+                DiscoveryEvent::Upsert {
+                    key,
+                    description,
+                    status,
+                } => {
+                    let resource_path = match &key {
+                        DeviceKey::Primary => format!("/ipp/{backend}"),
+                        DeviceKey::Named(_) => format!("/ipp/{backend}/{id}"),
+                    };
+                    let printer = Printer {
+                        id,
+                        backend,
+                        device_key: key,
+                        resource_path,
+                        description,
+                        status,
+                    };
+                    if snapshot.printers.get(&id) == Some(&printer) {
+                        return false;
+                    }
+                    Arc::make_mut(snapshot).printers.insert(id, printer);
+                }
+                DiscoveryEvent::Status { status, .. } => {
+                    let Some(printer) = snapshot.printers.get(&id) else {
+                        return false;
+                    };
+                    if printer.status == status {
+                        return false;
+                    }
+                    Arc::make_mut(snapshot)
+                        .printers
+                        .get_mut(&id)
+                        .unwrap()
+                        .status = status;
+                }
+                DiscoveryEvent::Removed { .. } => {
+                    if !snapshot.printers.contains_key(&id) {
+                        return false;
+                    }
+                    Arc::make_mut(snapshot).printers.remove(&id);
+                }
+            }
+            Arc::make_mut(snapshot).revision += 1;
+            true
+        });
+        if changed {
+            info!(backend, printer_id = %id, "Printer registry updated");
+        }
+    }
+
+    fn mark_backend_offline(&self, backend: &str) {
+        let offline = PrinterStatus::offline();
+        self.snapshots.send_if_modified(|snapshot| {
+            if !snapshot
+                .printers
+                .values()
+                .any(|printer| printer.backend == backend && printer.status != offline)
+            {
+                return false;
+            }
+
+            let snapshot = Arc::make_mut(snapshot);
+            for printer in snapshot.printers.values_mut() {
+                if printer.backend == backend {
+                    printer.status = offline.clone();
+                }
+            }
+            snapshot.revision += 1;
+            true
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::printer::{PrinterCapabilities, PrinterDescription, PrinterState};
+    use std::num::NonZeroU16;
+
+    fn device(name: &str, key: DeviceKey) -> DiscoveryEvent {
+        DiscoveryEvent::Upsert {
+            key,
+            description: PrinterDescription {
+                name: name.into(),
+                make_and_model: "Test Printer".into(),
+                capabilities: PrinterCapabilities {
+                    media: Vec::new(),
+                    resolutions: Vec::new(),
+                    color_modes: Vec::new(),
+                    sides: Vec::new(),
+                    copies: NonZeroU16::MIN..=NonZeroU16::MIN,
+                },
+            },
+            status: PrinterStatus {
+                state: PrinterState::Idle,
+                accepting_jobs: true,
+                ready_media: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn keeps_identity_through_updates_disconnect_and_removal() {
+        let registry = PrinterRegistry::new(Uuid::new_v4());
+        let mut snapshots = registry.subscribe();
+
+        registry.apply("example", device("Initial", DeviceKey::Primary));
+        let first = snapshots
+            .borrow_and_update()
+            .printers
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        registry.apply("example", device("Initial", DeviceKey::Primary));
+        assert!(!snapshots.has_changed().unwrap());
+
+        registry.apply(
+            "example",
+            DiscoveryEvent::Status {
+                key: DeviceKey::Primary,
+                status: PrinterStatus::offline(),
+            },
+        );
+        assert_eq!(
+            snapshots.borrow().printers[&first.id].status,
+            PrinterStatus::offline()
+        );
+
+        let mut renamed = device("Renamed", DeviceKey::Primary);
+        if let DiscoveryEvent::Upsert { description, .. } = &mut renamed {
+            description.capabilities.copies = NonZeroU16::MIN..=NonZeroU16::new(2).unwrap();
+        }
+        registry.apply("example", renamed);
+        {
+            let snapshot = snapshots.borrow();
+            let printer = &snapshot.printers[&first.id];
+            assert_eq!(printer.description.name, "Renamed");
+            assert_eq!(printer.description.capabilities.copies.end().get(), 2);
+            assert_eq!(printer.status.state, PrinterState::Idle);
+            assert_eq!(printer.resource_path, first.resource_path);
+        }
+
+        registry.apply(
+            "example",
+            DiscoveryEvent::Removed {
+                key: DeviceKey::Primary,
+            },
+        );
+        assert!(snapshots.borrow().printers.is_empty());
+
+        registry.apply("example", device("Renamed", DeviceKey::Primary));
+        assert_eq!(
+            snapshots.borrow().printers[&first.id].resource_path,
+            first.resource_path
+        );
+        assert_eq!(snapshots.borrow().revision, 5);
+    }
+
+    #[test]
+    fn separates_backends_and_multiple_devices_within_one_backend() {
+        let registry = PrinterRegistry::new(Uuid::new_v4());
+        let snapshots = registry.subscribe();
+
+        for backend in ["first", "second"] {
+            registry.apply(
+                backend,
+                device("A", DeviceKey::Named("same-local-key".into())),
+            );
+        }
+        registry.apply("first", device("B", DeviceKey::Named("another-key".into())));
+        registry.mark_backend_offline("first");
+
+        let snapshot = snapshots.borrow();
+        assert_eq!(snapshot.printers.len(), 3);
+        for printer in snapshot.printers.values() {
+            assert!(printer.resource_path.ends_with(&printer.id.to_string()));
+            assert_eq!(printer.status.accepting_jobs, printer.backend == "second");
+        }
+    }
+}

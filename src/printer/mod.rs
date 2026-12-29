@@ -1,0 +1,106 @@
+mod identity;
+mod registry;
+
+use std::num::NonZeroU16;
+use std::ops::RangeInclusive;
+
+use uuid::Uuid;
+
+use crate::backend::DeviceKey;
+
+pub use identity::load_or_create_namespace;
+pub use registry::{PrinterRegistry, RegistrySnapshot};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Printer {
+    pub id: Uuid,
+    pub backend: &'static str,
+    pub device_key: DeviceKey,
+    pub resource_path: String,
+    pub description: PrinterDescription,
+    pub status: PrinterStatus,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrinterDescription {
+    pub name: String,
+    pub make_and_model: String,
+    pub capabilities: PrinterCapabilities,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrinterCapabilities {
+    // The first value in each list is the backend default
+    pub media: Vec<Media>,
+    pub resolutions: Vec<Resolution>,
+    pub color_modes: Vec<ColorMode>,
+    pub sides: Vec<Sides>,
+    pub copies: RangeInclusive<NonZeroU16>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Media {
+    pub key: String,
+    // Dimensions and margins are in hundredths of a millimeter
+    pub width: u32,
+    pub height: u32,
+    pub margins: Margins,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Margins {
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+    pub left: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Resolution {
+    pub x_dpi: NonZeroU16,
+    pub y_dpi: NonZeroU16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ColorMode {
+    Color,
+    Monochrome,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sides {
+    OneSided,
+    TwoSidedLongEdge,
+    TwoSidedShortEdge,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrinterStatus {
+    pub state: PrinterState,
+    pub accepting_jobs: bool,
+    pub ready_media: Vec<String>,
+}
+
+impl PrinterStatus {
+    pub(crate) fn offline() -> Self {
+        Self {
+            state: PrinterState::Stopped(StopReason::Offline),
+            accepting_jobs: false,
+            ready_media: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrinterState {
+    Idle,
+    Processing,
+    Stopped(StopReason),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StopReason {
+    Offline,
+    MediaEmpty,
+    DeviceError,
+}

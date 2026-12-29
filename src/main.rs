@@ -1,0 +1,79 @@
+use std::io::{self, Write};
+use std::num::NonZeroU16;
+use std::path::PathBuf;
+
+use clap::Parser;
+use rustipp::backend::VirtualBackend;
+use rustipp::printer::{PrinterRegistry, load_or_create_namespace};
+use tokio_util::sync::CancellationToken;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(version, about = "Manage local printers for IPP")]
+struct Args {
+    /// Print the discovered virtual printer and exit
+    #[arg(long)]
+    list_printers: bool,
+
+    /// Resolution of the virtual printer in dots per inch
+    #[arg(long, default_value = "300")]
+    virtual_dpi: NonZeroU16,
+
+    /// Directory for persistent printer identity
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+}
+
+#[tokio::main]
+async fn main() -> io::Result<()> {
+    let args = Args::parse();
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_writer(io::stderr)
+        .init();
+
+    let state_dir = args
+        .state_dir
+        .or_else(|| dirs::data_local_dir().map(|dir| dir.join("rustipp")))
+        .ok_or_else(|| {
+            io::Error::other("Use --state-dir when the local data directory is unavailable")
+        })?;
+    let registry = PrinterRegistry::new(load_or_create_namespace(&state_dir)?);
+    let backend = VirtualBackend::new(args.virtual_dpi);
+    let shutdown = CancellationToken::new();
+    let mut snapshots = registry.subscribe();
+    let discovery = registry.discover(&backend, shutdown.clone());
+    tokio::pin!(discovery);
+
+    let result = if args.list_printers {
+        tokio::select! {
+            result = &mut discovery => return discovery_ended(result),
+            result = snapshots.changed() => {
+                result.map_err(io::Error::other).and_then(|()| {
+                    let mut output = io::stdout().lock();
+                    for printer in snapshots.borrow_and_update().printers.values() {
+                        let dpi = printer.description.capabilities.resolutions[0].x_dpi;
+                        writeln!(output, "{}\t{}\t{} dpi\t{}",
+                            printer.description.name, printer.resource_path, dpi, printer.id)?;
+                    }
+                    Ok(())
+                })
+            }
+        }
+    } else {
+        tokio::select! {
+            result = &mut discovery => return discovery_ended(result),
+            result = tokio::signal::ctrl_c() => result,
+        }
+    };
+
+    shutdown.cancel();
+    discovery.await?;
+    result
+}
+
+fn discovery_ended(result: io::Result<()>) -> io::Result<()> {
+    result.and(Err(io::Error::other(
+        "Virtual printer discovery ended unexpectedly",
+    )))
+}
