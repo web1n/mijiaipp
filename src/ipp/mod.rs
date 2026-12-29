@@ -203,6 +203,11 @@ async fn handle(
         URI,
         &format!("http://{authority}/about"),
     ));
+    attributes.push(Attribute::many(
+        "printer-icons",
+        http::PRINTER_ICONS
+            .map(|(path, _)| Value::scalar(URI, format!("http://{authority}{path}"))),
+    ));
     let requested = attribute(operation, "requested-attributes")
         .map(|attribute| {
             attribute

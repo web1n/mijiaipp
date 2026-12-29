@@ -28,6 +28,20 @@ use crate::printer::{PrinterRegistry, RegistrySnapshot};
 const MAX_CONNECTIONS: usize = 128;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const ABOUT: &str = concat!("rustipp ", env!("CARGO_PKG_VERSION"), "\n");
+pub(super) const PRINTER_ICONS: [(&str, &[u8]); 3] = [
+    (
+        "/icons/printer-48.png",
+        include_bytes!("icons/printer-48.png"),
+    ),
+    (
+        "/icons/printer-128.png",
+        include_bytes!("icons/printer-128.png"),
+    ),
+    (
+        "/icons/printer-512.png",
+        include_bytes!("icons/printer-512.png"),
+    ),
+];
 
 #[derive(Clone)]
 struct Service {
@@ -99,8 +113,13 @@ impl Service {
             return empty(StatusCode::BAD_REQUEST);
         }
         let path = request.uri().path();
-        if path == "/about" && matches!(*request.method(), Method::GET | Method::HEAD) {
-            return self.about(&request);
+        if matches!(*request.method(), Method::GET | Method::HEAD) {
+            if path == "/about" {
+                return self.resource(&request, "text/plain; charset=utf-8", ABOUT.as_bytes());
+            }
+            if let Some((_, bytes)) = PRINTER_ICONS.iter().find(|(name, _)| *name == path) {
+                return self.resource(&request, "image/png", bytes);
+            }
         }
         if !path.starts_with("/ipp/") {
             return empty(StatusCode::NOT_FOUND);
@@ -164,7 +183,12 @@ impl Service {
         }
     }
 
-    fn about(&self, request: &Request<Incoming>) -> Response<Full<Bytes>> {
+    fn resource(
+        &self,
+        request: &Request<Incoming>,
+        content_type: &'static str,
+        bytes: &'static [u8],
+    ) -> Response<Full<Bytes>> {
         let cached = request
             .headers()
             .get(header::IF_MODIFIED_SINCE)
@@ -176,16 +200,16 @@ impl Service {
         } else {
             let mut response = response(
                 StatusCode::OK,
-                "text/plain; charset=utf-8",
+                content_type,
                 if request.method() == Method::HEAD {
-                    ""
+                    &[]
                 } else {
-                    ABOUT
+                    bytes
                 },
             );
             response
                 .headers_mut()
-                .insert(header::CONTENT_LENGTH, HeaderValue::from(ABOUT.len()));
+                .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
             response
         };
         response.headers_mut().insert(
