@@ -319,6 +319,7 @@ impl DiscoveryState {
 }
 
 fn map_mixed_status(mixed: &MixedStatus) -> PrinterStatus {
+    // Only report the physical 2x3 sheet as loaded so AirPrint defaults to 2x3 while Android falls back to media-supported
     let media_ready = vec!["photo-2x3".into()];
     if mixed.error != 0 {
         return PrinterStatus {
@@ -337,14 +338,25 @@ fn map_mixed_status(mixed: &MixedStatus) -> PrinterStatus {
 fn photo_capabilities() -> PrinterCapabilities {
     let dpi = NonZeroU16::new(300).unwrap();
     PrinterCapabilities {
-        media: vec![Media {
-            key: "photo-2x3".into(),
-            width: 5_080,
-            height: 7_620,
-            margins: Margins::default(),
-            source: Some("main".into()),
-            media_type: Some("photographic-glossy".into()),
-        }],
+        media: vec![
+            Media {
+                key: "photo-2x3".into(),
+                width: 5_080,
+                height: 7_620,
+                margins: Margins::default(),
+                source: Some("main".into()),
+                media_type: Some("photographic-glossy".into()),
+            },
+            // Standard 2:3 photo size for clients (such as Android BuiltInPrintService) that ignore custom_* media names
+            Media {
+                key: "na_index-4x6_4x6in".into(),
+                width: 10_160,
+                height: 15_240,
+                margins: Margins::default(),
+                source: Some("main".into()),
+                media_type: Some("photographic-glossy".into()),
+            },
+        ],
         input_trays: vec![InputTray {
             name: "main".into(),
             tray_type: "sheetFeedAutoNonRemovableTray",
