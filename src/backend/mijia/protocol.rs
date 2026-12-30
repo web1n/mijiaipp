@@ -298,11 +298,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> MijiaClient<S> {
             },
             &encrypted,
         )?;
+        debug!(
+            method,
+            request_id,
+            payload_bytes = raw.len(),
+            frame_bytes = encoded.len(),
+            "Sending Mijia command"
+        );
         self.stream.write_all(&encoded).await?;
         self.stream.flush().await?;
 
         for _ in 0..MAX_IGNORED_FRAMES {
             let reply = frame::read_frame(&mut self.stream, READ_TIMEOUT).await?;
+            debug!(
+                method,
+                request_id,
+                channel_id = reply.channel_id,
+                interactive = reply.interactive,
+                body_bytes = reply.body.len(),
+                "Received Mijia frame"
+            );
             if reply.channel_id != CHANNEL_DATA_ENCRYPT || reply.interactive != INTERACTIVE_RESPONSE
             {
                 continue;
@@ -311,8 +326,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> MijiaClient<S> {
             let text = String::from_utf8_lossy(&plaintext);
             let trimmed = text.trim_end_matches('\0');
             let Ok(json) = serde_json::from_str::<Value>(trimmed) else {
+                debug!(method, request_id, "Ignored non-JSON Mijia command frame");
                 continue;
             };
+            debug!(method, request_id, response = %trimmed, "Received Mijia command response");
             if let Some(id) = json.get("id").and_then(Value::as_u64)
                 && id != u64::from(request_id)
             {

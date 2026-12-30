@@ -333,6 +333,8 @@ fn open_spp_sync(
     }
     let channel =
         channel_out.ok_or_else(|| io::Error::other("IOBluetooth returned no RFCOMM channel"))?;
+    let mtu = unsafe { channel.getMTU() };
+    debug!(%mac, channel_id, mtu, "Opened macOS RFCOMM channel");
     Ok((
         ActiveChannel {
             device,
@@ -393,7 +395,8 @@ fn resolve_rfcomm_channel(
 }
 
 fn write_channel_sync(channel: &IOBluetoothRFCOMMChannel, data: &mut [u8]) -> io::Result<()> {
-    let mtu = unsafe { channel.getMTU() }.max(128) as usize;
+    let negotiated = usize::from(unsafe { channel.getMTU() });
+    let mtu = if negotiated == 0 { 127 } else { negotiated };
     for chunk in data.chunks_mut(mtu) {
         let ptr = chunk.as_mut_ptr().cast::<c_void>();
         let status = unsafe { channel.writeSync_length(ptr, chunk.len() as u16) };
