@@ -1,3 +1,6 @@
+mod crypto;
+mod frame;
+
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -5,14 +8,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
-use super::crypto::DhAesSession;
-use super::frame::{
-    self, CHANNEL_AUTH, CHANNEL_DATA_ENCRYPT, CHANNEL_FILE_ENCRYPT, ENCODING_HEX, ENCODING_JSON,
-    Frame, FrameParams, INTERACTIVE_CLIENT_CONFIRM_DH, INTERACTIVE_CLIENT_HELLO_DH,
-    INTERACTIVE_REQUEST, INTERACTIVE_RESPONSE, INTERACTIVE_SERVER_CONFIRM_DH,
-    INTERACTIVE_SERVER_HELLO_DH,
+use crate::transport::bluetooth::{BluetoothHub, MacAddress, SPP_UUID, SppStream};
+
+use crypto::DhAesSession;
+use frame::{
+    CHANNEL_AUTH, CHANNEL_DATA_ENCRYPT, CHANNEL_FILE_ENCRYPT, ENCODING_HEX, ENCODING_JSON, Frame,
+    FrameParams, INTERACTIVE_CLIENT_CONFIRM_DH, INTERACTIVE_CLIENT_HELLO_DH, INTERACTIVE_REQUEST,
+    INTERACTIVE_RESPONSE, INTERACTIVE_SERVER_CONFIRM_DH, INTERACTIVE_SERVER_HELLO_DH,
 };
 
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,6 +26,47 @@ const MAX_IGNORED_FRAMES: usize = 16;
 const FILE_CHUNK_SIZE: usize = 988;
 const FRAMES_PER_WRITE: usize = 3;
 const MAX_PACKET_COUNT: usize = 0xffff;
+
+pub(super) async fn connect(
+    bluetooth: &BluetoothHub,
+    mac: MacAddress,
+) -> io::Result<MijiaClient<SppStream>> {
+    const MAX_ATTEMPTS: usize = 3;
+    let mut last_error = None;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match bluetooth.connect_spp(mac, SPP_UUID).await {
+            Ok(stream) => {
+                let mut client = MijiaClient::new(stream);
+                match client.handshake().await {
+                    Ok(()) => return Ok(client),
+                    Err(error) => {
+                        warn!(%mac, attempt, %error, "Mijia SPP handshake attempt failed");
+                        last_error = Some(error);
+                    }
+                }
+            }
+            Err(error) => {
+                warn!(%mac, attempt, %error, "Mijia SPP connect attempt failed");
+                last_error = Some(error);
+            }
+        }
+        if attempt < MAX_ATTEMPTS {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    Err(last_error.unwrap_or_else(|| io::Error::other("Unable to connect to Mijia printer")))
+}
+
+pub(super) async fn probe(
+    bluetooth: &BluetoothHub,
+    mac: MacAddress,
+) -> io::Result<(PrinterDeviceInfo, MixedStatus)> {
+    let _guard = bluetooth.lock_device(mac).await;
+    let mut client = connect(bluetooth, mac).await?;
+    let info = client.device_info().await?;
+    let status = client.mixed_status().await?;
+    Ok((info, status))
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub(crate) struct PrinterDeviceInfo {
