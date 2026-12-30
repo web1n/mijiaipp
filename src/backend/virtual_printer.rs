@@ -159,25 +159,24 @@ impl Backend for VirtualBackend {
         };
         for index in 1..=self.printers.get() {
             let (key, name) = if index == 1 {
-                (DeviceKey::Primary, "RustIPP Virtual Printer".into())
+                (DeviceKey::Primary, "MijiaIPP Virtual Printer".into())
             } else {
                 (
                     DeviceKey::Named(index.to_string()),
-                    format!("RustIPP Virtual Printer {index}"),
+                    format!("MijiaIPP Virtual Printer {index}"),
                 )
             };
             discovery.publish(DiscoveryEvent::Upsert {
                 key,
                 description: Box::new(PrinterDescription {
                     name,
-                    make_and_model: "RustIPP Builtin Driver".into(),
+                    make_and_model: "MijiaIPP Builtin Driver".into(),
                     site: self.site.clone(),
                     capabilities: capabilities.clone(),
                 }),
                 status: status.clone(),
             });
         }
-        discovery.mark_ready();
         discovery.mark_ready();
         shutdown.cancelled().await;
         Ok(())
