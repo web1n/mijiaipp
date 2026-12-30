@@ -17,9 +17,13 @@ pub struct VirtualBackend {
     resolution: Resolution,
     printers: NonZeroU8,
     site: PrinterSite,
+    pages_per_minute: u16,
+    color_pages_per_minute: u16,
 }
 
 impl VirtualBackend {
+    pub const DEFAULT_PAGES_PER_MINUTE: u16 = 20;
+
     pub fn new(dpi: NonZeroU16, printers: NonZeroU8) -> Self {
         Self {
             resolution: Resolution {
@@ -28,11 +32,19 @@ impl VirtualBackend {
             },
             printers,
             site: PrinterSite::default(),
+            pages_per_minute: Self::DEFAULT_PAGES_PER_MINUTE,
+            color_pages_per_minute: Self::DEFAULT_PAGES_PER_MINUTE,
         }
     }
 
     pub fn with_site(mut self, site: PrinterSite) -> Self {
         self.site = site;
+        self
+    }
+
+    pub fn with_print_speed(mut self, pages_per_minute: u16, color_pages_per_minute: u16) -> Self {
+        self.pages_per_minute = pages_per_minute;
+        self.color_pages_per_minute = color_pages_per_minute;
         self
     }
 }
@@ -118,6 +130,8 @@ impl Backend for VirtualBackend {
                 crate::document::URF.into(),
             ],
             copies: NonZeroU16::MIN..=NonZeroU16::new(99).unwrap(),
+            pages_per_minute: Some(self.pages_per_minute),
+            color_pages_per_minute: Some(self.color_pages_per_minute),
         };
         for index in 1..=self.printers.get() {
             let (key, name) = if index == 1 {

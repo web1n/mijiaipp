@@ -20,7 +20,7 @@ use time::OffsetDateTime;
 
 use crate::backend::Backend;
 use crate::job::Jobs;
-use crate::printer::Printer;
+use crate::printer::{ColorMode, Printer};
 
 use attributes::{date_time, printer_attributes, text};
 use validation::{supports_orientation, validate};
@@ -228,6 +228,20 @@ async fn handle(
         supports_orientation(capabilities, document_format),
         identify::actions(printer, context.backend),
     );
+    if let Some(speed) = capabilities.pages_per_minute {
+        attributes.push(Attribute::new(
+            "pages-per-minute",
+            Value::number(INTEGER, i32::from(speed)),
+        ));
+    }
+    if let Some(speed) = capabilities.color_pages_per_minute
+        && capabilities.color_modes.contains(&ColorMode::Color)
+    {
+        attributes.push(Attribute::new(
+            "pages-per-minute-color",
+            Value::number(INTEGER, i32::from(speed)),
+        ));
+    }
     attributes.extend([
         Attribute::new(
             "printer-state-change-time",

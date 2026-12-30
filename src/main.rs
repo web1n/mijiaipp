@@ -28,6 +28,14 @@ struct Args {
     #[arg(long, default_value = "1")]
     virtual_printers: NonZeroU8,
 
+    /// Nominal monochrome pages per minute for virtual printers
+    #[arg(long, default_value_t = VirtualBackend::DEFAULT_PAGES_PER_MINUTE)]
+    virtual_pages_per_minute: u16,
+
+    /// Nominal color pages per minute for virtual printers
+    #[arg(long, default_value_t = VirtualBackend::DEFAULT_PAGES_PER_MINUTE)]
+    virtual_color_pages_per_minute: u16,
+
     /// IPP listen address
     #[arg(long, default_value = "127.0.0.1:8631")]
     listen: SocketAddr,
@@ -79,13 +87,18 @@ async fn main() -> io::Result<()> {
         })?;
     let registry = PrinterRegistry::new(load_or_create_namespace(&state_dir)?);
     let dpi = NonZeroU16::new(args.virtual_dpi).expect("CLI validates a positive resolution");
-    let backend = Arc::new(VirtualBackend::new(dpi, args.virtual_printers).with_site(
-        PrinterSite {
-            location: args.printer_location,
-            organization: args.printer_organization,
-            organizational_unit: args.printer_organizational_unit,
-        },
-    ));
+    let backend = Arc::new(
+        VirtualBackend::new(dpi, args.virtual_printers)
+            .with_print_speed(
+                args.virtual_pages_per_minute,
+                args.virtual_color_pages_per_minute,
+            )
+            .with_site(PrinterSite {
+                location: args.printer_location,
+                organization: args.printer_organization,
+                organizational_unit: args.printer_organizational_unit,
+            }),
+    );
     let shutdown = CancellationToken::new();
     let mut snapshots = registry.subscribe();
     let discovery = registry.discover(backend.as_ref(), shutdown.clone());

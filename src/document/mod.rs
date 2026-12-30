@@ -285,6 +285,8 @@ mod tests {
             sides: vec![Sides::OneSided],
             document_formats: vec![JPEG.into()],
             copies: dpi..=dpi,
+            pages_per_minute: None,
+            color_pages_per_minute: None,
         }
     }
 

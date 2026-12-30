@@ -60,6 +60,8 @@ pub struct PrinterCapabilities {
     pub sides: Vec<Sides>,
     pub document_formats: Vec<String>,
     pub copies: RangeInclusive<NonZeroU16>,
+    pub pages_per_minute: Option<u16>,
+    pub color_pages_per_minute: Option<u16>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

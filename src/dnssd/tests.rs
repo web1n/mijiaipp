@@ -48,6 +48,8 @@ async fn updates_txt_and_withdraws_removed_queue() {
                         sides: vec![Sides::OneSided],
                         document_formats: vec![crate::document::URF.into()],
                         copies: NonZeroU16::MIN..=NonZeroU16::MIN,
+                        pages_per_minute: None,
+                        color_pages_per_minute: None,
                     },
                 }),
                 status: PrinterStatus {
