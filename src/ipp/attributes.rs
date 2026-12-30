@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use time::OffsetDateTime;
 
-use crate::printer::{ColorMode, Printer, PrinterState, Resolution, Sides, StopReason};
+use crate::printer::{
+    ColorMode, Printer, PrinterCapabilities, PrinterState, Resolution, Sides, StopReason,
+};
 
 use super::jobs::OPERATIONS;
 use super::media::{MARGINS, MEDIA_MEMBERS, media_collection, media_name, media_size};
@@ -67,6 +69,11 @@ pub(crate) fn printer_attributes(
         text("natural-language-configured", LANGUAGE, "en"),
         text("generated-natural-language-supported", LANGUAGE, "en"),
         strings("ipp-versions-supported", KEYWORD, ["1.1", "2.0"]),
+        strings(
+            "ipp-features-supported",
+            KEYWORD,
+            ipp_features(capabilities).iter().copied(),
+        ),
         Attribute::many(
             "operations-supported",
             OPERATIONS
@@ -381,6 +388,23 @@ pub(crate) fn sides_name(sides: &Sides) -> &'static str {
         Sides::OneSided => "one-sided",
         Sides::TwoSidedLongEdge => "two-sided-long-edge",
         Sides::TwoSidedShortEdge => "two-sided-short-edge",
+    }
+}
+
+pub(crate) fn ipp_features(capabilities: &PrinterCapabilities) -> &'static [&'static str] {
+    let has_pwg_raster = capabilities
+        .document_formats
+        .iter()
+        .any(|format| format == crate::document::PWG_RASTER);
+    let has_color = capabilities.color_modes.contains(&ColorMode::Color);
+    let has_jpeg = capabilities
+        .document_formats
+        .iter()
+        .any(|format| format == crate::document::JPEG);
+    if has_pwg_raster && (!has_color || has_jpeg) {
+        &["ipp-everywhere", "ipp-everywhere-server"]
+    } else {
+        &[]
     }
 }
 

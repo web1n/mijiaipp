@@ -15,6 +15,8 @@
     EXPECT pages-per-minute OF-TYPE integer
     EXPECT pages-per-minute-color OF-TYPE integer
     EXPECT pdl-override-supported OF-TYPE keyword WITH-VALUE attempted
+    EXPECT ipp-features-supported OF-TYPE keyword WITH-VALUE ipp-everywhere
+    EXPECT ipp-features-supported OF-TYPE keyword WITH-VALUE ipp-everywhere-server
     EXPECT printer-state OF-TYPE enum WITH-VALUE 3
     EXPECT printer-state-change-time OF-TYPE integer WITH-VALUE >0
     EXPECT printer-state-change-date-time OF-TYPE dateTime
@@ -101,6 +103,8 @@
     EXPECT !orientation-requested-supported
     EXPECT !orientation-requested-default
     EXPECT pdl-override-supported OF-TYPE keyword WITH-VALUE attempted
+    EXPECT ipp-features-supported OF-TYPE keyword WITH-VALUE ipp-everywhere
+    EXPECT ipp-features-supported OF-TYPE keyword WITH-VALUE ipp-everywhere-server
     EXPECT job-creation-attributes-supported WITH-ALL-VALUES /^(copies|page-ranges|media|media-col|printer-resolution|print-color-mode|sides|print-quality|output-bin)$/
 }
 {

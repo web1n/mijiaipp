@@ -46,3 +46,36 @@ fn invalid_host_port_does_not_default_to_631() {
     assert!(!valid_authority(&"printer:65536".parse().unwrap()));
     assert!(valid_authority(&"[::1]:8631".parse().unwrap()));
 }
+
+#[test]
+fn ipp_features_require_pwg_raster_and_jpeg_for_color() {
+    let dpi = std::num::NonZeroU16::new(300).unwrap();
+    let mut capabilities = crate::printer::PrinterCapabilities {
+        media: Vec::new(),
+        resolutions: Vec::new(),
+        color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
+        qualities: Vec::new(),
+        output_bins: Vec::new(),
+        sides: Vec::new(),
+        document_formats: vec![crate::document::PWG_RASTER.into()],
+        copies: dpi..=dpi,
+        pages_per_minute: None,
+        color_pages_per_minute: None,
+    };
+    assert!(attributes::ipp_features(&capabilities).is_empty());
+
+    capabilities
+        .document_formats
+        .push(crate::document::JPEG.into());
+    assert_eq!(
+        attributes::ipp_features(&capabilities),
+        ["ipp-everywhere", "ipp-everywhere-server"]
+    );
+
+    capabilities.color_modes = vec![ColorMode::Monochrome];
+    capabilities.document_formats = vec![crate::document::PWG_RASTER.into()];
+    assert_eq!(
+        attributes::ipp_features(&capabilities),
+        ["ipp-everywhere", "ipp-everywhere-server"]
+    );
+}
