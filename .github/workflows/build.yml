@@ -1,0 +1,150 @@
+name: Build installers
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish Release after build
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    if: ${{ !github.event.deleted }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64 NSIS
+            platform: windows-amd64
+            runner: windows-latest
+            bundle: nsis
+            bundle-extension: exe
+          - name: macOS arm64 DMG
+            platform: macos-arm64
+            runner: macos-15
+            bundle: dmg
+            bundle-extension: dmg
+          - name: macOS x64 DMG
+            platform: macos-amd64
+            runner: macos-15
+            target: x86_64-apple-darwin
+            bundle: dmg
+            bundle-extension: dmg
+          - name: Linux x64 DEB
+            platform: linux-amd64
+            runner: ubuntu-22.04
+            bundle: deb
+            bundle-extension: deb
+          - name: Linux arm64 DEB
+            platform: linux-arm64
+            runner: ubuntu-22.04-arm
+            bundle: deb
+            bundle-extension: deb
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev libdbus-1-dev pkg-config
+
+      - name: Install frontend dependencies
+        run: |
+          corepack enable
+          yarn install --immutable
+
+      - name: Check frontend formatting
+        run: yarn format:check
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check crate
+        run: cargo check ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+
+      - name: Check library without desktop feature
+        run: cargo check --no-default-features ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+
+      - name: Test crate
+        if: ${{ !matrix.target }}
+        run: cargo test
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -- -D warnings
+
+      - name: Build
+        uses: tauri-apps/tauri-action@v1
+        with:
+          tauriScript: yarn tauri
+          args: ${{ matrix.target && format('--target {0} ', matrix.target) || '' }}--bundles ${{ matrix.bundle }} --ci
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: mijiaipp-${{ matrix.platform }}
+          path: |
+            target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/bundle/${{ matrix.bundle }}/*.${{ matrix.bundle-extension }}
+          if-no-files-found: error
+
+  release:
+    name: Publish Release
+    if: |
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && inputs.release)
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: mijiaipp-*
+          path: release
+          merge-multiple: true
+
+      - name: Determine release tag
+        id: release
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="$(date -u '+%Y.%m.%d-%H%M')-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          name: MijiaIPP ${{ steps.release.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: release/**/*
+          fail_on_unmatched_files: true
