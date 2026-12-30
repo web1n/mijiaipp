@@ -17,6 +17,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+pub use macos::run_main_thread_loop as run_macos_main_loop;
+
 pub const SPP_UUID: Uuid = Uuid::from_u128(0x00001101_0000_1000_8000_00805f9b34fb);
 
 #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]

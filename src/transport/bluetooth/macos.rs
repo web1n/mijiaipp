@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Mutex as StdMutex, mpsc as std_mpsc};
+use std::sync::{Mutex as StdMutex, OnceLock, mpsc as std_mpsc};
 use std::task::{Context, Poll};
 use std::thread;
 
@@ -12,7 +12,7 @@ use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
 use objc2_foundation::{NSDate, NSObject, NSObjectProtocol, NSRunLoop};
 use objc2_io_bluetooth::{
     BluetoothRFCOMMChannelID, IOBluetoothDevice, IOBluetoothRFCOMMChannel,
-    IOBluetoothRFCOMMChannelDelegate, IOBluetoothSDPUUID,
+    IOBluetoothRFCOMMChannelDelegate, IOBluetoothSDPServiceRecord, IOBluetoothSDPUUID,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{mpsc, oneshot};
@@ -38,6 +38,29 @@ enum Command {
     Close {
         handle: u64,
     },
+    Shutdown,
+}
+
+static MAIN_LOOP_TX: OnceLock<std_mpsc::Sender<Command>> = OnceLock::new();
+
+pub fn run_main_thread_loop<F, R>(f: F) -> R
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let (tx, rx) = std_mpsc::channel();
+    let _ = MAIN_LOOP_TX.set(tx.clone());
+    let handle = thread::Builder::new()
+        .name("rustipp-runtime".into())
+        .spawn(move || {
+            let result = f();
+            let _ = tx.send(Command::Shutdown);
+            result
+        })
+        .expect("Failed to spawn runtime thread");
+
+    run_worker(rx);
+    handle.join().expect("Runtime thread panicked")
 }
 
 struct OpenResult {
@@ -110,6 +133,9 @@ impl MacOsBluetooth {
     }
 
     fn sender(&self) -> io::Result<std_mpsc::Sender<Command>> {
+        if let Some(tx) = MAIN_LOOP_TX.get() {
+            return Ok(tx.clone());
+        }
         let mut guard = self.cmd_tx.lock().unwrap();
         if let Some(tx) = guard.as_ref() {
             return Ok(tx.clone());
@@ -203,10 +229,19 @@ fn run_worker(cmd_rx: std_mpsc::Receiver<Command>) {
                         }
                     }
                 }
+                Command::Shutdown => {
+                    for (_, active) in channels.drain() {
+                        unsafe {
+                            let _ = active.channel.closeChannel();
+                            let _ = active.device.closeConnection();
+                        }
+                    }
+                    return;
+                }
             }
         }
 
-        // Pump NSRunLoop so IOBluetooth delegate callbacks are delivered promptly
+        // Pump NSRunLoop so IOBluetooth delegate callbacks and main-queue blocks are delivered
         let run_loop = NSRunLoop::currentRunLoop();
         let until = NSDate::dateWithTimeIntervalSinceNow(0.015);
         run_loop.runUntilDate(&until);
@@ -265,17 +300,18 @@ fn open_spp_sync(
         )
     })?;
 
-    let mut channel_id: BluetoothRFCOMMChannelID = 1;
-    if let Some(sdp_uuid) = unsafe { IOBluetoothSDPUUID::uuid16(uuid16) }
-        && let Some(record) = unsafe { device.getServiceRecordForUUID(Some(&sdp_uuid)) }
-    {
-        let mut queried: BluetoothRFCOMMChannelID = 0;
-        let status = unsafe { record.getRFCOMMChannelID(&mut queried) };
-        if status == 0 && queried != 0 {
-            channel_id = queried;
+    let channel_id = resolve_rfcomm_channel(&device, uuid16).unwrap_or(1);
+    debug!(%mac, channel_id, "Opening macOS RFCOMM channel");
+
+    if !unsafe { device.isConnected() } {
+        let conn_status = unsafe { device.openConnection() };
+        if conn_status != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                format!("IOBluetooth openConnection failed with 0x{conn_status:08x}"),
+            ));
         }
     }
-    debug!(%mac, channel_id, "Opening macOS RFCOMM channel");
 
     let (tx, rx) = mpsc::unbounded_channel();
     let delegate = RfcommDelegate::new(tx);
@@ -304,6 +340,55 @@ fn open_spp_sync(
         },
         rx,
     ))
+}
+
+fn resolve_rfcomm_channel(
+    device: &IOBluetoothDevice,
+    uuid16: u16,
+) -> Option<BluetoothRFCOMMChannelID> {
+    const ATTR_SERVICE_CLASS_ID_LIST: u16 = 0x0001;
+    let sdp_uuid = unsafe { IOBluetoothSDPUUID::uuid16(uuid16) }?;
+    let mut fallback = None;
+
+    if let Some(services) = unsafe { device.services() } {
+        for idx in 0..services.count() {
+            let obj: Retained<AnyObject> = services.objectAtIndex(idx);
+            let Ok(record) = obj.downcast::<IOBluetoothSDPServiceRecord>() else {
+                continue;
+            };
+            let mut cid: BluetoothRFCOMMChannelID = 0;
+            if unsafe { record.getRFCOMMChannelID(&mut cid) } != 0 || cid == 0 {
+                continue;
+            }
+            if let Some(class_list) =
+                unsafe { record.getAttributeDataElement(ATTR_SERVICE_CLASS_ID_LIST) }
+            {
+                let uuid_obj: &NSObject = sdp_uuid.as_ref();
+                let matches_class = unsafe { class_list.containsValue(Some(uuid_obj)) }
+                    || unsafe { class_list.getUUIDValue() }
+                        .is_some_and(|u| unsafe { u.isEqualToUUID(Some(&sdp_uuid)) });
+                if matches_class {
+                    return Some(cid);
+                }
+            }
+            if fallback.is_none()
+                && let Some(name) = unsafe { record.getServiceName() }
+                && name.to_string().eq_ignore_ascii_case("SerialPort")
+            {
+                fallback = Some(cid);
+            }
+        }
+    }
+    if fallback.is_some() {
+        return fallback;
+    }
+    if let Some(record) = unsafe { device.getServiceRecordForUUID(Some(&sdp_uuid)) } {
+        let mut cid: BluetoothRFCOMMChannelID = 0;
+        if unsafe { record.getRFCOMMChannelID(&mut cid) } == 0 && cid != 0 {
+            return Some(cid);
+        }
+    }
+    None
 }
 
 fn write_channel_sync(channel: &IOBluetoothRFCOMMChannel, data: &mut [u8]) -> io::Result<()> {

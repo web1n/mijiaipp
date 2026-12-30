@@ -88,8 +88,25 @@ fn printer_text<const LIMIT: usize>(value: &str) -> Result<String, String> {
     Ok(value.into())
 }
 
-#[tokio::main]
-async fn main() -> io::Result<()> {
+fn main() -> io::Result<()> {
+    #[cfg(all(target_os = "macos", feature = "bluetooth"))]
+    {
+        rustipp::transport::bluetooth::run_macos_main_loop(run_runtime)
+    }
+    #[cfg(not(all(target_os = "macos", feature = "bluetooth")))]
+    {
+        run_runtime()
+    }
+}
+
+fn run_runtime() -> io::Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(async_main())
+}
+
+async fn async_main() -> io::Result<()> {
     let args = Args::parse();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))

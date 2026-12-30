@@ -50,7 +50,7 @@ async-compression = { version = "0.4.56", features = ["tokio", "gzip", "deflate"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSDate", "NSRunLoop", "NSString"], optional = true }
-objc2-io-bluetooth = { version = "0.3", features = ["IOBluetoothDevice", "IOBluetoothRFCOMMChannel", "IOBluetoothSDPServiceRecord", "IOBluetoothSDPUUID", "IOBluetoothUserLib", "Bluetooth"], optional = true }
+objc2-io-bluetooth = { version = "0.3", features = ["IOBluetoothDevice", "IOBluetoothRFCOMMChannel", "IOBluetoothSDPDataElement", "IOBluetoothSDPServiceRecord", "IOBluetoothSDPUUID", "IOBluetoothUserLib", "Bluetooth"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 bluer = { version = "0.17", features = ["bluetoothd", "rfcomm"], optional = true }
