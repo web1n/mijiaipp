@@ -76,6 +76,43 @@ fn renders_oriented_jpeg_to_selected_media_in_grayscale() {
 }
 
 #[test]
+fn auto_rotates_landscape_jpeg_onto_portrait_sheet_when_orientation_is_omitted() {
+    let mut jpeg = Vec::new();
+    JpegEncoder::new(&mut jpeg)
+        .encode_image(&RgbImage::from_pixel(60, 40, Rgb([10, 20, 30])))
+        .unwrap();
+    let settings = PrintSettings {
+        orientation: None,
+        copies: 1,
+        page_ranges: Vec::new(),
+        overrides: Vec::new(),
+        media: None,
+        resolution: None,
+        color: Some(ColorMode::Color),
+        quality: None,
+        output_bin: None,
+        sides: None,
+    };
+    let count = render(
+        Cursor::new(jpeg),
+        JPEG,
+        &settings,
+        &sheet_capabilities(),
+        &CancellationToken::new(),
+        |page| {
+            let rgb = page.as_rgb8().unwrap();
+            assert_eq!(rgb.dimensions(), (200, 300));
+            // Rotated 60x40 fills the entire 200x300 sheet without top/bottom white bars
+            assert!(rgb.get_pixel(100, 5).0[0] < 50);
+            assert!(rgb.get_pixel(100, 295).0[0] < 50);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
 fn rejects_invalid_jpeg() {
     assert!(decode_jpeg(Cursor::new(b"not a jpeg")).is_err());
 }

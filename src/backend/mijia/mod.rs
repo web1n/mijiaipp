@@ -121,6 +121,12 @@ impl Backend for MijiaBackend {
             }];
         }
         let cancel = CancellationToken::new();
+        debug!(
+            %mac,
+            format = %document.format,
+            orientation = ?job.settings.orientation,
+            "Rendering document pages for Mijia printer"
+        );
         let pages = crate::document::render_pages(document, job, &render_caps, &cancel).await?;
         let mut jpegs = Vec::with_capacity(pages.len());
         for page in &pages {

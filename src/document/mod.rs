@@ -118,7 +118,10 @@ fn render(
             let page = settings.page_settings(1, 1);
             let sheet = target_size(page.media, settings.resolution, capabilities)?;
             check_canceled(cancellation)?;
-            emit(place(orient(source, page.orientation), sheet, page.color))?;
+            let orientation = page
+                .orientation
+                .or_else(|| auto_orientation(source.width(), source.height(), sheet));
+            emit(place(orient(source, orientation), sheet, page.color))?;
             Ok(1)
         }
         _ => Err(invalid("Unsupported document format")),
@@ -147,6 +150,11 @@ fn orient(image: DynamicImage, orientation: Option<Orientation>) -> DynamicImage
         Some(Orientation::ReversePortrait) => image.rotate180(),
         _ => image,
     }
+}
+
+pub(super) fn auto_orientation(width: u32, height: u32, sheet: (u32, u32)) -> Option<Orientation> {
+    (width != height && sheet.0 != sheet.1 && (width > height) != (sheet.0 > sheet.1))
+        .then_some(Orientation::Landscape)
 }
 
 fn target_size(

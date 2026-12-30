@@ -97,7 +97,11 @@ fn placement(
     if !(width.is_finite() && height.is_finite()) || width <= 0.0 || height <= 0.0 {
         return Err(invalid("Invalid PDF page geometry"));
     }
-    let angle = match orientation {
+    let effective = orientation.or_else(|| {
+        (width != height && sheet.0 != sheet.1 && (width > height) != (sheet.0 > sheet.1))
+            .then_some(Orientation::Landscape)
+    });
+    let angle = match effective {
         Some(Orientation::Landscape) => -FRAC_PI_2,
         Some(Orientation::ReverseLandscape) => FRAC_PI_2,
         Some(Orientation::ReversePortrait) => PI,
@@ -201,6 +205,38 @@ mod tests {
         let second = images[1].as_luma8().unwrap();
         assert_eq!(second.dimensions(), (100, 200));
         assert!(second.get_pixel(8, 8).0[0] < 255);
+    }
+
+    #[test]
+    fn auto_rotates_landscape_pdf_onto_portrait_sheet_when_orientation_is_omitted() {
+        let settings = PrintSettings {
+            orientation: None,
+            copies: 1,
+            page_ranges: std::iter::once(1..=1).collect(),
+            overrides: Vec::new(),
+            media: None,
+            resolution: None,
+            color: None,
+            quality: None,
+            output_bin: None,
+            sides: None,
+        };
+        let count = render(
+            pdf_fixture().as_slice(),
+            &settings,
+            |_| Ok((100, 200)),
+            &CancellationToken::new(),
+            |image| {
+                let rgba = image.into_rgba8();
+                assert_eq!(rgba.dimensions(), (100, 200));
+                // Rotated 200x100 landscape page fills the full 100x200 portrait sheet
+                assert_eq!(rgba.get_pixel(5, 5).0, [255, 0, 0, 255]);
+                assert_eq!(rgba.get_pixel(50, 195).0, [255, 0, 0, 255]);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(count, 1);
     }
 
     fn pdf_fixture() -> Vec<u8> {
