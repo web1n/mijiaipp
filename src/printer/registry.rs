@@ -89,6 +89,7 @@ impl PrinterRegistry {
                 Uuid::new_v5(&backend_namespace, format!("device:{key}").as_bytes())
             }
         };
+        let mut change_summary: Option<String> = None;
         let changed = self.snapshots.send_if_modified(|snapshot| {
             match event {
                 DiscoveryEvent::Observed {
@@ -103,7 +104,7 @@ impl PrinterRegistry {
                     let observed = ObservedDevice {
                         backend,
                         device_key: key,
-                        name,
+                        name: name.clone(),
                         address,
                         online,
                         printer_id,
@@ -113,6 +114,9 @@ impl PrinterRegistry {
                     }
                     let snapshot = Arc::make_mut(snapshot);
                     snapshot.devices.insert(device_id, observed);
+                    change_summary = Some(format!(
+                        "Observed device updated name={name:?} online={online}"
+                    ));
                 }
                 DiscoveryEvent::DeviceGone { key } => {
                     let device_id = (backend, key);
@@ -124,6 +128,7 @@ impl PrinterRegistry {
                     let snapshot = Arc::make_mut(snapshot);
                     snapshot.devices.remove(&device_id);
                     snapshot.printers.remove(&id);
+                    change_summary = Some("Device removed from catalog and printers".into());
                 }
                 DiscoveryEvent::Upsert {
                     key,
@@ -155,6 +160,9 @@ impl PrinterRegistry {
                         online,
                         printer_id: Some(id),
                     };
+                    let state_desc = status.state;
+                    let accepting_jobs = status.accepting_jobs;
+                    let printer_name = description.name.clone();
                     let printer = Printer {
                         id,
                         backend,
@@ -174,6 +182,9 @@ impl PrinterRegistry {
                     let snapshot = Arc::make_mut(snapshot);
                     snapshot.printers.insert(id, printer);
                     snapshot.devices.insert(device_id, observed);
+                    change_summary = Some(format!(
+                        "Printer updated name={printer_name:?} state={state_desc:?} accepting_jobs={accepting_jobs}"
+                    ));
                 }
                 DiscoveryEvent::Status { key, status } => {
                     let Some(printer) = snapshot.printers.get(&id) else {
@@ -183,6 +194,8 @@ impl PrinterRegistry {
                         return false;
                     }
                     let online = status.state != PrinterState::Stopped(StopReason::Offline);
+                    let state_desc = status.state;
+                    let accepting_jobs = status.accepting_jobs;
                     let snapshot = Arc::make_mut(snapshot);
                     snapshot
                         .printers
@@ -192,6 +205,9 @@ impl PrinterRegistry {
                     if let Some(device) = snapshot.devices.get_mut(&(backend, key)) {
                         device.online = online;
                     }
+                    change_summary = Some(format!(
+                        "Printer status changed state={state_desc:?} accepting_jobs={accepting_jobs}"
+                    ));
                 }
                 DiscoveryEvent::Removed { key } => {
                     let device_id = (backend, key);
@@ -206,13 +222,17 @@ impl PrinterRegistry {
                             snapshot.devices.remove(&device_id);
                         }
                     }
+                    change_summary = Some("Printer removed from available list".into());
                 }
             }
             Arc::make_mut(snapshot).revision += 1;
             true
         });
         if changed {
-            info!(backend, printer_id = %id, "Printer registry updated");
+            let detail = change_summary
+                .as_deref()
+                .unwrap_or("Printer registry updated");
+            info!(backend, printer_id = %id, "{detail}");
         }
     }
 
