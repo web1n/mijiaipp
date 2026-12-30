@@ -57,6 +57,40 @@ pub(crate) async fn prepare(
     .map_err(io::Error::other)?
 }
 
+#[cfg(feature = "mijia")]
+pub(crate) async fn render_pages(
+    document: &mut Document,
+    job: &Job,
+    capabilities: &PrinterCapabilities,
+    cancellation: &CancellationToken,
+) -> io::Result<Vec<DynamicImage>> {
+    let permit = DECODERS.acquire().await.map_err(io::Error::other)?;
+    let file = document.file.try_clone().await?.into_std().await;
+    let format = document.format.clone();
+    let settings = job.settings.clone();
+    let capabilities = capabilities.clone();
+    let token = cancellation.child_token();
+    let _cancel_on_drop = token.clone().drop_guard();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut pages = Vec::new();
+        render(
+            BufReader::new(file),
+            &format,
+            &settings,
+            &capabilities,
+            &token,
+            |page| {
+                pages.push(page);
+                Ok(())
+            },
+        )?;
+        Ok(pages)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 fn render(
     input: impl io::BufRead + io::Seek,
     format: &str,
