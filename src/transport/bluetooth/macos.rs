@@ -1,3 +1,5 @@
+mod sdp;
+
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::io;
@@ -66,6 +68,13 @@ where
 struct OpenResult {
     handle: u64,
     rx: mpsc::UnboundedReceiver<Vec<u8>>,
+}
+
+struct PendingSpp {
+    mac: MacAddress,
+    uuid16: u16,
+    query: sdp::Query,
+    reply: oneshot::Sender<io::Result<OpenResult>>,
 }
 
 struct DelegateIvars {
@@ -191,6 +200,7 @@ impl MacOsBluetooth {
 fn run_worker(cmd_rx: std_mpsc::Receiver<Command>) {
     let _ = MainThreadMarker::new();
     let mut channels: HashMap<u64, ActiveChannel> = HashMap::new();
+    let mut pending_spp = VecDeque::<PendingSpp>::new();
     let mut next_handle: u64 = 1;
 
     loop {
@@ -200,13 +210,19 @@ fn run_worker(cmd_rx: std_mpsc::Receiver<Command>) {
                     let _ = reply.send(list_paired_sync());
                 }
                 Command::OpenSpp { mac, uuid16, reply } => {
-                    let result = open_spp_sync(mac, uuid16).map(|(active, rx)| {
-                        let handle = next_handle;
-                        next_handle += 1;
-                        channels.insert(handle, active);
-                        OpenResult { handle, rx }
-                    });
-                    let _ = reply.send(result);
+                    if !reply.is_closed() {
+                        match start_spp_query(mac) {
+                            Ok(query) => pending_spp.push_back(PendingSpp {
+                                mac,
+                                uuid16,
+                                query,
+                                reply,
+                            }),
+                            Err(error) => {
+                                let _ = reply.send(Err(error));
+                            }
+                        }
+                    }
                 }
                 Command::Write {
                     handle,
@@ -246,6 +262,34 @@ fn run_worker(cmd_rx: std_mpsc::Receiver<Command>) {
         let run_loop = NSRunLoop::currentRunLoop();
         let until = NSDate::dateWithTimeIntervalSinceNow(0.015);
         run_loop.runUntilDate(&until);
+        for _ in 0..pending_spp.len() {
+            let pending = pending_spp.pop_front().unwrap();
+            if pending.reply.is_closed() {
+                continue;
+            }
+            let Some(result) = pending.query.result() else {
+                pending_spp.push_back(pending);
+                continue;
+            };
+            let opened = result.and_then(|()| {
+                debug!(mac = %pending.mac, "Completed macOS SDP query");
+                open_spp_channel(pending.mac, pending.uuid16, pending.query.device)
+            });
+            match opened {
+                Ok((active, rx)) => {
+                    let handle = next_handle;
+                    next_handle += 1;
+                    if pending.reply.send(Ok(OpenResult { handle, rx })).is_ok() {
+                        channels.insert(handle, active);
+                    } else {
+                        unsafe { active.channel.closeChannel() };
+                    }
+                }
+                Err(error) => {
+                    let _ = pending.reply.send(Err(error));
+                }
+            }
+        }
     }
 }
 
@@ -290,19 +334,13 @@ fn find_paired_device(mac: MacAddress) -> Option<Retained<IOBluetoothDevice>> {
     None
 }
 
-fn open_spp_sync(
-    mac: MacAddress,
-    uuid16: u16,
-) -> io::Result<(ActiveChannel, mpsc::UnboundedReceiver<Vec<u8>>)> {
+fn start_spp_query(mac: MacAddress) -> io::Result<sdp::Query> {
     let device = find_paired_device(mac).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             format!("Bluetooth device {mac} is not paired"),
         )
     })?;
-
-    let channel_id = resolve_rfcomm_channel(&device, uuid16).unwrap_or(1);
-    debug!(%mac, channel_id, "Opening macOS RFCOMM channel");
 
     if !unsafe { device.isConnected() } {
         let conn_status = unsafe { device.openConnection() };
@@ -313,6 +351,22 @@ fn open_spp_sync(
             ));
         }
     }
+
+    sdp::Query::start(device)
+}
+
+fn open_spp_channel(
+    mac: MacAddress,
+    uuid16: u16,
+    device: Retained<IOBluetoothDevice>,
+) -> io::Result<(ActiveChannel, mpsc::UnboundedReceiver<Vec<u8>>)> {
+    let channel_id = resolve_rfcomm_channel(&device, uuid16).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Bluetooth device {mac} has no RFCOMM service for UUID 0x{uuid16:04x}"),
+        )
+    })?;
+    debug!(%mac, channel_id, "Opening macOS RFCOMM channel");
 
     let (tx, rx) = mpsc::unbounded_channel();
     let delegate = RfcommDelegate::new(tx);
@@ -351,7 +405,8 @@ fn resolve_rfcomm_channel(
 ) -> Option<BluetoothRFCOMMChannelID> {
     const ATTR_SERVICE_CLASS_ID_LIST: u16 = 0x0001;
     let sdp_uuid = unsafe { IOBluetoothSDPUUID::uuid16(uuid16) }?;
-    let mut fallback = None;
+    let sdp_uuid32 = unsafe { IOBluetoothSDPUUID::uuid32(u32::from(uuid16)) };
+    let mut matched = None;
 
     if let Some(services) = unsafe { device.services() } {
         for idx in 0..services.count() {
@@ -363,27 +418,33 @@ fn resolve_rfcomm_channel(
             if unsafe { record.getRFCOMMChannelID(&mut cid) } != 0 || cid == 0 {
                 continue;
             }
+            let service_name = unsafe { record.getServiceName() }.map(|s| s.to_string());
+            let mut matches_class = false;
             if let Some(class_list) =
                 unsafe { record.getAttributeDataElement(ATTR_SERVICE_CLASS_ID_LIST) }
             {
                 let uuid_obj: &NSObject = sdp_uuid.as_ref();
-                let matches_class = unsafe { class_list.containsValue(Some(uuid_obj)) }
+                matches_class = unsafe { class_list.containsValue(Some(uuid_obj)) }
+                    || sdp_uuid32.as_ref().is_some_and(|u32_id| {
+                        let obj32: &NSObject = u32_id.as_ref();
+                        unsafe { class_list.containsValue(Some(obj32)) }
+                    })
                     || unsafe { class_list.getUUIDValue() }
                         .is_some_and(|u| unsafe { u.isEqualToUUID(Some(&sdp_uuid)) });
-                if matches_class {
-                    return Some(cid);
-                }
             }
-            if fallback.is_none()
-                && let Some(name) = unsafe { record.getServiceName() }
-                && name.to_string().eq_ignore_ascii_case("SerialPort")
-            {
-                fallback = Some(cid);
+            debug!(
+                cid,
+                name = ?service_name,
+                matches_class,
+                "Inspected macOS SDP RFCOMM record"
+            );
+            if matches_class && matched.is_none() {
+                matched = Some(cid);
             }
         }
     }
-    if fallback.is_some() {
-        return fallback;
+    if matched.is_some() {
+        return matched;
     }
     if let Some(record) = unsafe { device.getServiceRecordForUUID(Some(&sdp_uuid)) } {
         let mut cid: BluetoothRFCOMMChannelID = 0;
