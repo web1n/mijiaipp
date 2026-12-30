@@ -105,7 +105,14 @@ async fn respond(
     let (status, extra) = handle(request, input, document, context)
         .await
         .unwrap_or_else(|error| (error, Vec::new()));
-    tracing::debug!(operation = request.code, status, "IPP request handled");
+    tracing::debug!(
+        peer = %context.peer,
+        authority = %context.authority,
+        path = %context.path,
+        operation = request.code,
+        status,
+        "IPP request handled"
+    );
     groups.extend(extra);
     Ok(wire::encode(
         Header {
@@ -314,7 +321,13 @@ fn target_uri(attr: &Attribute, name: &str, authority: &Authority) -> Result<Uri
     if uri.scheme_str() != Some("ipp") {
         return Err(URI_SCHEME_UNSUPPORTED);
     }
-    if uri.query().is_some() || !same_authority(uri.authority().ok_or(BAD_REQUEST)?, authority) {
+    let target = uri.authority().ok_or(BAD_REQUEST)?;
+    if uri.query().is_some() || !compatible_authority(target, authority) {
+        tracing::debug!(
+            uri = %value,
+            host = %authority,
+            "Rejected IPP target URI authority"
+        );
         return Err(NOT_FOUND);
     }
     Ok(uri)
@@ -328,13 +341,12 @@ async fn document_empty(document: &mut (impl AsyncRead + Unpin)) -> Result<bool,
         .map_err(|_| BAD_REQUEST)
 }
 
-fn same_authority(target: &Authority, host: &Authority) -> bool {
-    valid_authority(target)
-        && target
-            .host()
-            .trim_end_matches('.')
-            .eq_ignore_ascii_case(host.host().trim_end_matches('.'))
-        && target.port_u16().unwrap_or(631) == host.port_u16().unwrap_or(631)
+fn compatible_authority(target: &Authority, host: &Authority) -> bool {
+    if !valid_authority(target) {
+        return false;
+    }
+    let host_port = host.port_u16().unwrap_or(631);
+    target.port_u16().is_none_or(|port| port == host_port)
 }
 
 fn valid_authority(authority: &Authority) -> bool {

@@ -82,7 +82,9 @@ pub(super) fn target(
     }
 
     let uri = target_uri(attr, "printer-uri", context.authority)?;
-    if uri.path() != path {
+    let uri_path = uri.path().trim_end_matches('/');
+    if uri_path != path {
+        tracing::debug!(uri_path, queue_path = path, "IPP printer-uri path mismatch");
         return Err(NOT_FOUND);
     }
     if job_op {

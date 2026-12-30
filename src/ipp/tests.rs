@@ -48,6 +48,15 @@ fn invalid_host_port_does_not_default_to_631() {
 }
 
 #[test]
+fn accepts_resolved_ip_host_with_mdns_printer_uri() {
+    let http_host: Authority = "192.168.1.20:8631".parse().unwrap();
+    let mdns_target: Authority = "rustipp-1234.local.:8631".parse().unwrap();
+    let wrong_port: Authority = "rustipp-1234.local.:9999".parse().unwrap();
+    assert!(compatible_authority(&mdns_target, &http_host));
+    assert!(!compatible_authority(&wrong_port, &http_host));
+}
+
+#[test]
 fn ipp_features_require_pwg_raster_and_jpeg_for_color() {
     let dpi = std::num::NonZeroU16::new(300).unwrap();
     let mut capabilities = crate::printer::PrinterCapabilities {

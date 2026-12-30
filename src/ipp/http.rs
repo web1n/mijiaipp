@@ -138,7 +138,7 @@ impl Service {
         if !is_ipp(&request) {
             return empty(StatusCode::UNSUPPORTED_MEDIA_TYPE);
         }
-        let path = path.to_owned();
+        let path = path.trim_end_matches('/').to_owned();
         let mut document = StreamReader::new(
             request
                 .into_body()
