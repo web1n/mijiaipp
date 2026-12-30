@@ -1,4 +1,6 @@
 mod manager;
+#[cfg(feature = "mijia")]
+mod mijia;
 mod virtual_printer;
 
 use std::io;
@@ -12,6 +14,8 @@ use crate::printer::{Printer, PrinterDescription, PrinterRegistry, PrinterStatus
 
 pub use manager::BackendManager;
 pub(crate) use manager::validate_backend_name;
+#[cfg(feature = "mijia")]
+pub use mijia::MijiaBackend;
 pub use virtual_printer::VirtualBackend;
 
 #[async_trait]

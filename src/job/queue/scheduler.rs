@@ -15,7 +15,7 @@ use super::{HELD_TIMEOUT, Jobs, PrinterActivity, State};
 
 const MAX_HISTORY: usize = 256;
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(300);
-const PRINT_TIMEOUT: Duration = Duration::from_secs(120);
+const PRINT_TIMEOUT: Duration = Duration::from_secs(300);
 
 impl Jobs {
     pub async fn run(

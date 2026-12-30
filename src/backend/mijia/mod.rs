@@ -1,0 +1,331 @@
+mod crypto;
+mod frame;
+mod protocol;
+mod render;
+
+use std::collections::BTreeMap;
+use std::io;
+use std::num::NonZeroU16;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, warn};
+
+use super::{Backend, DeviceKey, Discovery, DiscoveryEvent};
+use crate::job::{Document, Job};
+use crate::printer::{
+    ColorMode, Margins, Media, PrintQuality, Printer, PrinterCapabilities, PrinterDescription,
+    PrinterSite, PrinterState, PrinterStatus, Resolution, Sides, StopReason,
+};
+use crate::transport::bluetooth::{BluetoothHub, MacAddress, PairedDevice, SPP_UUID};
+
+use protocol::{MijiaClient, MixedStatus, PrinterDeviceInfo};
+
+const NAME_PREFIX: &str = "米家口袋打印机Pro";
+const MODEL_RICOTT: &str = "xiaomi.printer.ricott";
+const PAIRED_POLL_INTERVAL: Duration = Duration::from_secs(12);
+
+pub struct MijiaBackend {
+    bluetooth: Arc<BluetoothHub>,
+    site: PrinterSite,
+}
+
+impl MijiaBackend {
+    pub fn new(bluetooth: Arc<BluetoothHub>) -> Self {
+        Self {
+            bluetooth,
+            site: PrinterSite::default(),
+        }
+    }
+
+    pub fn with_site(mut self, site: PrinterSite) -> Self {
+        self.site = site;
+        self
+    }
+
+    fn description_for(&self, name: String) -> PrinterDescription {
+        PrinterDescription {
+            name,
+            make_and_model: "Xiaomi Portable Photo Printer Pro".into(),
+            site: self.site.clone(),
+            capabilities: photo_capabilities(),
+        }
+    }
+
+    async fn probe_device(&self, mac: MacAddress) -> io::Result<(PrinterDeviceInfo, MixedStatus)> {
+        let _guard = self.bluetooth.lock_device(mac).await;
+        let stream = self.bluetooth.connect_spp(mac, SPP_UUID).await?;
+        let mut client = MijiaClient::new(stream);
+        client.handshake().await?;
+        let info = client.device_info().await?;
+        let status = client.mixed_status().await?;
+        Ok((info, status))
+    }
+}
+
+#[async_trait]
+impl Backend for MijiaBackend {
+    fn name(&self) -> &'static str {
+        "mijia"
+    }
+
+    async fn print(&self, printer: &Printer, job: &Job, document: &mut Document) -> io::Result<()> {
+        let DeviceKey::Named(mac_str) = &printer.device_key else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Mijia printer key must be a Bluetooth MAC address",
+            ));
+        };
+        let mac: MacAddress = mac_str.parse()?;
+
+        // Render pages to images (using 520 dpi for PDF/JPEG to match native 1040x1560 canvas)
+        let mut render_caps = printer.description.capabilities.clone();
+        if matches!(
+            document.format.as_str(),
+            crate::document::PDF | crate::document::JPEG
+        ) {
+            let native_dpi = NonZeroU16::new(520).unwrap();
+            render_caps.resolutions = vec![Resolution {
+                x_dpi: native_dpi,
+                y_dpi: native_dpi,
+            }];
+        }
+        let cancel = CancellationToken::new();
+        let pages = crate::document::render_pages(document, job, &render_caps, &cancel).await?;
+        let mut jpegs = Vec::with_capacity(pages.len());
+        for page in &pages {
+            jpegs.push(render::encode_photo_jpeg(page)?);
+        }
+        if jpegs.is_empty() {
+            return Ok(());
+        }
+
+        let _guard = self.bluetooth.lock_device(mac).await;
+        let stream = self.bluetooth.connect_spp(mac, SPP_UUID).await?;
+        let mut client = MijiaClient::new(stream);
+        client.handshake().await?;
+
+        let copies = job.settings.copies.max(1);
+        for copy in 0..copies {
+            for (page_idx, jpeg) in jpegs.iter().enumerate() {
+                info!(
+                    %mac,
+                    copy = copy + 1,
+                    copies,
+                    page = page_idx + 1,
+                    pages = jpegs.len(),
+                    bytes = jpeg.len(),
+                    "Submitting Mijia photo print job"
+                );
+                let device_job_id = client.start_photo_job(jpeg.len()).await?;
+                client.send_jpeg(device_job_id, jpeg, &cancel).await?;
+                let final_state = client.wait_for_job(device_job_id, &cancel).await?;
+                info!(%mac, device_job_id, %final_state, "Mijia photo page completed");
+            }
+        }
+        Ok(())
+    }
+
+    async fn discover(
+        &self,
+        mut discovery: Discovery,
+        shutdown: CancellationToken,
+    ) -> io::Result<()> {
+
+        let mut state = DiscoveryState::default();
+
+        state.refresh_paired(&self.bluetooth).await;
+        state.reconcile(self, &mut discovery, true).await;
+        discovery.mark_ready();
+
+        let mut paired_tick = tokio::time::interval(PAIRED_POLL_INTERVAL);
+        paired_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                _ = paired_tick.tick() => {
+                    state.refresh_paired(&self.bluetooth).await;
+                    state.reconcile(self, &mut discovery, false).await;
+                }
+                refreshed = discovery.wait_refresh() => {
+                    if !refreshed {
+                        break;
+                    }
+                    debug!("Manual refresh requested for Mijia backend");
+                    state.refresh_paired(&self.bluetooth).await;
+                    state.reconcile(self, &mut discovery, true).await;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct DiscoveryState {
+    paired: BTreeMap<MacAddress, PairedDevice>,
+    paired_valid: bool,
+    tracked: BTreeMap<MacAddress, TrackedPrinter>,
+}
+
+struct TrackedPrinter {
+    name: String,
+    online: bool,
+    verified: bool,
+}
+
+impl DiscoveryState {
+    async fn refresh_paired(&mut self, bluetooth: &BluetoothHub) {
+        match bluetooth.paired_devices().await {
+            Ok(list) => {
+                self.paired = list.into_iter().map(|d| (d.mac, d)).collect();
+                self.paired_valid = true;
+            }
+            Err(error) => {
+                warn!(%error, "Unable to read paired Classic Bluetooth devices");
+            }
+        }
+    }
+
+    async fn reconcile(
+        &mut self,
+        backend: &MijiaBackend,
+        discovery: &mut Discovery,
+        force_probe: bool,
+    ) {
+        let mut all_candidates: BTreeMap<MacAddress, Option<String>> = BTreeMap::new();
+        for (&mac, dev) in &self.paired {
+            let is_mijia_name = dev
+                .name
+                .as_deref()
+                .is_some_and(|n| n.starts_with(NAME_PREFIX));
+            let was_verified = self.tracked.get(&mac).is_some_and(|t| t.verified);
+            if is_mijia_name || was_verified {
+                all_candidates.insert(mac, dev.name.clone());
+            }
+        }
+
+        // Remove devices no longer paired in the operating system
+        let gone: Vec<MacAddress> = self
+            .tracked
+            .keys()
+            .copied()
+            .filter(|mac| self.paired_valid && !all_candidates.contains_key(mac))
+            .collect();
+        for mac in gone {
+            self.tracked.remove(&mac);
+            discovery.publish(DiscoveryEvent::DeviceGone {
+                key: DeviceKey::Named(mac.to_key()),
+            });
+        }
+
+        for (mac, opt_name) in all_candidates {
+            let key = DeviceKey::Named(mac.to_key());
+            let name = opt_name.unwrap_or_else(|| format!("Mijia Pocket Printer Pro ({mac})"));
+
+            let is_new = !self.tracked.contains_key(&mac);
+            let entry = self.tracked.entry(mac).or_insert_with(|| TrackedPrinter {
+                name: name.clone(),
+                online: false,
+                verified: false,
+            });
+            entry.name = name.clone();
+            let online = entry.online;
+
+            // Ensure observed record carries the Bluetooth MAC address
+            discovery.publish(DiscoveryEvent::Observed {
+                key: key.clone(),
+                name: name.clone(),
+                address: Some(mac.to_string()),
+                online,
+            });
+
+            if force_probe || is_new {
+                match backend.probe_device(mac).await {
+                    Ok((info, mixed)) if info.model == MODEL_RICOTT => {
+                        info!(
+                            %mac,
+                            model = %info.model,
+                            fw = %info.fw_ver,
+                            battery = ?mixed.battery_level,
+                            category = %mixed.category,
+                            "Verified paired Mijia printer"
+                        );
+                        if let Some(entry) = self.tracked.get_mut(&mac) {
+                            entry.online = true;
+                            entry.verified = true;
+                        }
+                        discovery.publish(DiscoveryEvent::Upsert {
+                            key,
+                            description: Box::new(backend.description_for(name)),
+                            status: map_mixed_status(&mixed),
+                        });
+                    }
+                    Ok((info, _)) => {
+                        warn!(%mac, model = %info.model, "Ignoring unsupported printer model");
+                    }
+                    Err(error) => {
+                        debug!(%mac, %error, "Paired Mijia printer is currently unreachable");
+                        if let Some(entry) = self.tracked.get_mut(&mac) {
+                            entry.online = false;
+                        }
+                        discovery.publish(DiscoveryEvent::Upsert {
+                            key,
+                            description: Box::new(backend.description_for(name)),
+                            status: PrinterStatus::offline(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn map_mixed_status(mixed: &MixedStatus) -> PrinterStatus {
+    let media_ready = vec!["photo-2x3".into()];
+    if mixed.error != 0 {
+        return PrinterStatus {
+            state: PrinterState::Stopped(StopReason::DeviceError),
+            accepting_jobs: false,
+            ready_media: media_ready,
+        };
+    }
+    PrinterStatus {
+        state: PrinterState::Idle,
+        accepting_jobs: true,
+        ready_media: media_ready,
+    }
+}
+
+fn photo_capabilities() -> PrinterCapabilities {
+    let dpi = NonZeroU16::new(300).unwrap();
+    PrinterCapabilities {
+        media: vec![Media {
+            key: "photo-2x3".into(),
+            width: 5_080,
+            height: 7_620,
+            margins: Margins::default(),
+        }],
+        resolutions: vec![Resolution {
+            x_dpi: dpi,
+            y_dpi: dpi,
+        }],
+        color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
+        qualities: vec![PrintQuality::Normal],
+        output_bins: vec!["auto".into()],
+        sides: vec![Sides::OneSided],
+        document_formats: vec![
+            crate::document::AUTO.into(),
+            crate::document::PDF.into(),
+            crate::document::JPEG.into(),
+            crate::document::PWG_RASTER.into(),
+            crate::document::URF.into(),
+        ],
+        copies: NonZeroU16::MIN..=NonZeroU16::new(99).unwrap(),
+        pages_per_minute: Some(1),
+        color_pages_per_minute: Some(1),
+    }
+}
