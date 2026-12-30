@@ -6,6 +6,7 @@ pub const PRINTER: u8 = 0x04;
 pub const UNSUPPORTED: u8 = 0x05;
 
 pub const UNSUPPORTED_VALUE: u32 = 0x10;
+pub const UNKNOWN: u32 = 0x12;
 pub const NO_VALUE: u32 = 0x13;
 pub const INTEGER: u32 = 0x21;
 pub const BOOLEAN: u32 = 0x22;

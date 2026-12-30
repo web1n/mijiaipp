@@ -8,7 +8,7 @@ use super::jobs::OPERATIONS;
 use super::media::{MARGINS, MEDIA_MEMBERS, media_collection, media_name, media_size};
 use super::wire::{
     Attribute, CHARSET, DATE_TIME, ENUM, INTEGER, KEYWORD, LANGUAGE, MIME, NAME, NO_VALUE, RANGE,
-    RESOLUTION, TEXT, URI, Value,
+    RESOLUTION, TEXT, UNKNOWN, URI, Value,
 };
 use crate::job::{Compression, Orientation};
 
@@ -39,6 +39,7 @@ pub(crate) fn printer_attributes(
         text("printer-name", NAME, &printer.description.name),
         text("printer-info", TEXT, &printer.description.name),
         text("printer-location", TEXT, &site.location),
+        Attribute::new("printer-geo-location", Value::scalar(UNKNOWN, [])),
         text("printer-organization", TEXT, &site.organization),
         text(
             "printer-organizational-unit",

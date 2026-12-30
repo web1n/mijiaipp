@@ -11,6 +11,7 @@
     STATUS successful-ok
     EXPECT printer-uri-supported WITH-VALUE $uri
     EXPECT printer-name OF-TYPE name WITH-VALUE "RustIPP Virtual Printer"
+    EXPECT printer-geo-location OF-TYPE unknown
     EXPECT printer-state OF-TYPE enum WITH-VALUE 3
     EXPECT printer-state-change-time OF-TYPE integer WITH-VALUE >0
     EXPECT printer-state-change-date-time OF-TYPE dateTime
