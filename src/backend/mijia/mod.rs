@@ -58,6 +58,12 @@ impl MijiaBackend {
         }
     }
 
+    fn publish_status(&self, mac: MacAddress, status: PrinterStatus) {
+        if let Some(tx) = self.status_tx.lock().unwrap().as_ref() {
+            let _ = tx.send((mac, status));
+        }
+    }
+
     async fn probe_device(&self, mac: MacAddress) -> io::Result<(PrinterDeviceInfo, MixedStatus)> {
         let _guard = self.bluetooth.lock_device(mac).await;
         let mut client = self.connect_and_handshake(mac).await?;
@@ -150,58 +156,102 @@ impl Backend for MijiaBackend {
         progress.report_stage(20, "connecting");
 
         let _guard = self.bluetooth.lock_device(mac).await;
-        let mut client = self.connect_and_handshake(mac).await?;
+        let mut client = match self.connect_and_handshake(mac).await {
+            Ok(client) => client,
+            Err(error) => {
+                self.publish_status(mac, mijia_offline_status());
+                return Err(error);
+            }
+        };
+        progress.report_stage(22, "checking");
+        let info = client.device_info().await?;
+        let mixed = client.mixed_status().await?;
+        info!(
+            %mac,
+            category = %mixed.category,
+            sub_category = %mixed.sub_category,
+            error = mixed.error,
+            sensor = mixed.sensor,
+            battery = ?mixed.battery_level,
+            "Checked live Mijia printer status before printing"
+        );
+        self.publish_status(
+            mac,
+            map_mixed_status(&mixed, Some(telemetry_from(&info, &mixed))),
+        );
+        if mixed.error != 0 {
+            return Err(io::Error::other(format!(
+                "Mijia printer reported error code {}",
+                mixed.error
+            )));
+        }
         progress.report_stage(25, "transferring");
 
         let copies = job.settings.copies.max(1);
         let total_pages = usize::from(copies) * jpegs.len();
         let mut page_cursor = 0usize;
-        for copy in 0..copies {
-            for (page_idx, jpeg) in jpegs.iter().enumerate() {
-                let page_start = 25 + (page_cursor * 73) / total_pages;
-                let page_end = 25 + ((page_cursor + 1) * 73) / total_pages;
-                let transfer_end = page_start + ((page_end - page_start) * 45) / 100;
-                info!(
-                    %mac,
-                    copy = copy + 1,
-                    copies,
-                    page = page_idx + 1,
-                    pages = jpegs.len(),
-                    bytes = jpeg.len(),
-                    "Submitting Mijia photo print job"
-                );
-                let device_job_id = client.start_photo_job(jpeg.len()).await?;
-                progress.report_stage(page_start as u8, "transferring");
-                client
-                    .send_jpeg(device_job_id, jpeg, &cancel, |sent, total| {
-                        let span = transfer_end.saturating_sub(page_start);
-                        let pct = page_start + (sent * span) / total.max(1);
-                        progress.report_stage(pct as u8, "transferring");
-                    })
-                    .await?;
-                progress.report_stage(transfer_end as u8, "waiting");
-                let mut print_pct = transfer_end;
-                let final_state = client
-                    .wait_for_job(device_job_id, &cancel, |state| {
-                        let cap = page_end.saturating_sub(2).max(transfer_end);
-                        let stage = match state {
-                            "downloading" => "transferring",
-                            "printing" => {
-                                print_pct = (print_pct + 2).min(cap);
-                                "printing"
-                            }
-                            _ => {
-                                print_pct = print_pct.max(transfer_end + 1).min(cap);
-                                "waiting"
-                            }
-                        };
-                        progress.report_stage(print_pct as u8, stage);
-                    })
-                    .await?;
-                progress.report_stage(page_end as u8, "printing");
-                page_cursor += 1;
-                info!(%mac, device_job_id, %final_state, "Mijia photo page completed");
+        let print_result: io::Result<()> = async {
+            for copy in 0..copies {
+                for (page_idx, jpeg) in jpegs.iter().enumerate() {
+                    let page_start = 25 + (page_cursor * 73) / total_pages;
+                    let page_end = 25 + ((page_cursor + 1) * 73) / total_pages;
+                    let transfer_end = page_start + ((page_end - page_start) * 45) / 100;
+                    info!(
+                        %mac,
+                        copy = copy + 1,
+                        copies,
+                        page = page_idx + 1,
+                        pages = jpegs.len(),
+                        bytes = jpeg.len(),
+                        "Submitting Mijia photo print job"
+                    );
+                    let device_job_id = client.start_photo_job(jpeg.len()).await?;
+                    progress.report_stage(page_start as u8, "transferring");
+                    client
+                        .send_jpeg(device_job_id, jpeg, &cancel, |sent, total| {
+                            let span = transfer_end.saturating_sub(page_start);
+                            let pct = page_start + (sent * span) / total.max(1);
+                            progress.report_stage(pct as u8, "transferring");
+                        })
+                        .await?;
+                    progress.report_stage(transfer_end as u8, "waiting");
+                    let mut print_pct = transfer_end;
+                    let final_state = client
+                        .wait_for_job(device_job_id, &cancel, |state| {
+                            let cap = page_end.saturating_sub(2).max(transfer_end);
+                            let stage = match state {
+                                "downloading" => "transferring",
+                                "printing" => {
+                                    print_pct = (print_pct + 2).min(cap);
+                                    "printing"
+                                }
+                                _ => {
+                                    print_pct = print_pct.max(transfer_end + 1).min(cap);
+                                    "waiting"
+                                }
+                            };
+                            progress.report_stage(print_pct as u8, stage);
+                        })
+                        .await?;
+                    progress.report_stage(page_end as u8, "printing");
+                    page_cursor += 1;
+                    info!(%mac, device_job_id, %final_state, "Mijia photo page completed");
+                }
             }
+            Ok(())
+        }
+        .await;
+
+        if let Err(error) = print_result {
+            if let Ok(Ok(refreshed)) =
+                tokio::time::timeout(Duration::from_secs(2), client.mixed_status()).await
+            {
+                self.publish_status(
+                    mac,
+                    map_mixed_status(&refreshed, Some(telemetry_from(&info, &refreshed))),
+                );
+            }
+            return Err(error);
         }
 
         let status_tx = self.status_tx.lock().unwrap().clone();
@@ -257,7 +307,13 @@ impl Backend for MijiaBackend {
                     state.reconcile(self, &mut discovery, false).await;
                 }
                 Some((mac, status)) = status_rx.recv() => {
-                    if state.tracked.get(&mac).is_some_and(|entry| entry.online) {
+                    if let Some(entry) = state.tracked.get_mut(&mac) {
+                        let is_online =
+                            status.state != PrinterState::Stopped(StopReason::Offline);
+                        entry.online = is_online;
+                        if is_online {
+                            entry.verified = true;
+                        }
                         discovery.publish(DiscoveryEvent::Status {
                             key: DeviceKey::Named(mac.to_key()),
                             status,
@@ -365,6 +421,9 @@ impl DiscoveryState {
                             fw = %info.fw_ver,
                             battery = ?mixed.battery_level,
                             category = %mixed.category,
+                            sub_category = %mixed.sub_category,
+                            error = mixed.error,
+                            sensor = mixed.sensor,
                             "Verified paired Mijia printer"
                         );
                         if let Some(entry) = self.tracked.get_mut(&mac) {
@@ -388,7 +447,7 @@ impl DiscoveryState {
                         discovery.publish(DiscoveryEvent::Upsert {
                             key,
                             description: Box::new(backend.description_for(name)),
-                            status: PrinterStatus::offline(),
+                            status: mijia_offline_status(),
                         });
                     }
                 }
@@ -416,13 +475,22 @@ fn telemetry_from(info: &PrinterDeviceInfo, mixed: &MixedStatus) -> DeviceTeleme
     }
 }
 
+fn mijia_offline_status() -> PrinterStatus {
+    PrinterStatus {
+        state: PrinterState::Stopped(StopReason::Offline),
+        accepting_jobs: true,
+        ready_media: vec!["photo-2x3".into()],
+        telemetry: None,
+    }
+}
+
 fn map_mixed_status(mixed: &MixedStatus, telemetry: Option<DeviceTelemetry>) -> PrinterStatus {
     // Only report the physical 2x3 sheet as loaded so AirPrint defaults to 2x3 while Android falls back to media-supported
     let media_ready = vec!["photo-2x3".into()];
     if mixed.error != 0 {
         return PrinterStatus {
             state: PrinterState::Stopped(StopReason::DeviceError),
-            accepting_jobs: false,
+            accepting_jobs: true,
             ready_media: media_ready,
             telemetry,
         };
@@ -483,5 +551,45 @@ fn photo_capabilities() -> PrinterCapabilities {
         copies: NonZeroU16::MIN..=NonZeroU16::new(99).unwrap(),
         pages_per_minute: Some(1),
         color_pages_per_minute: Some(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensor_bit_3_alone_does_not_report_media_empty() {
+        let mixed = MixedStatus {
+            category: "idle".into(),
+            sub_category: "idle".into(),
+            error: 0,
+            battery_level: Some(80),
+            sensor: 12,
+        };
+        let status = map_mixed_status(&mixed, None);
+        assert_eq!(status.state, PrinterState::Idle);
+        assert!(status.accepting_jobs);
+    }
+
+    #[test]
+    fn device_error_and_offline_still_accept_jobs_for_live_recheck() {
+        let mixed = MixedStatus {
+            category: "error".into(),
+            sub_category: "idle".into(),
+            error: 42,
+            battery_level: Some(50),
+            sensor: 4,
+        };
+        let errored = map_mixed_status(&mixed, None);
+        assert_eq!(
+            errored.state,
+            PrinterState::Stopped(StopReason::DeviceError)
+        );
+        assert!(errored.accepting_jobs);
+
+        let offline = mijia_offline_status();
+        assert_eq!(offline.state, PrinterState::Stopped(StopReason::Offline));
+        assert!(offline.accepting_jobs);
     }
 }

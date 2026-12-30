@@ -84,12 +84,14 @@ impl Jobs {
                     entry.transition(JobState::Aborted, "aborted-by-system");
                 }
                 JobState::Processing
-                    if matches!(printer.status.state, PrinterState::Stopped(_)) =>
+                    if !printer.status.accepting_jobs
+                        && matches!(printer.status.state, PrinterState::Stopped(_)) =>
                 {
                     entry.transition(JobState::Aborted, "aborted-by-system");
                 }
                 JobState::Pending
-                    if printer.status.state == PrinterState::Idle
+                    if (printer.status.state == PrinterState::Idle
+                        || printer.status.accepting_jobs)
                         && printers
                             .get(&printer.id)
                             .is_none_or(|activity| activity.active_job.is_none()) =>
