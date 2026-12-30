@@ -19,7 +19,7 @@ use super::id::JobIds;
 use super::{Document, Job, JobOwner, JobState, PrintSettings, Upload};
 use crate::printer::{Printer, PrinterState};
 
-const MAX_ACTIVE: usize = 128;
+const MAX_ACTIVE: usize = 32;
 const SPOOL_SLOTS: usize = 16;
 const HELD_TIMEOUT: Duration = Duration::from_secs(super::HELD_TIMEOUT_SECS);
 

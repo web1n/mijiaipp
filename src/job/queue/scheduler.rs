@@ -13,7 +13,7 @@ use crate::printer::{Printer, PrinterRegistry, PrinterState, RegistrySnapshot};
 
 use super::{HELD_TIMEOUT, Jobs, PrinterActivity, State};
 
-const MAX_HISTORY: usize = 256;
+const MAX_HISTORY: usize = 32;
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(300);
 const PRINT_TIMEOUT: Duration = Duration::from_secs(300);
 
