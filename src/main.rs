@@ -5,9 +5,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
+#[cfg(feature = "mijia")]
+use rustipp::backend::MijiaBackend;
 use rustipp::backend::{Backend, BackendManager, VirtualBackend};
 use rustipp::job::Jobs;
 use rustipp::printer::{PrinterRegistry, PrinterSite, load_or_create_namespace};
+#[cfg(feature = "mijia")]
+use rustipp::transport::bluetooth::BluetoothHub;
 use rustipp::{dnssd, ipp};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -23,6 +27,15 @@ struct Args {
     /// Print all observed devices and exit
     #[arg(long)]
     list_devices: bool,
+
+    /// Disable the builtin virtual printer backend
+    #[arg(long)]
+    no_virtual: bool,
+
+    /// Enable the Mijia Pocket Photo Printer Pro Bluetooth backend
+    #[cfg(feature = "mijia")]
+    #[arg(long)]
+    mijia: bool,
 
     /// Resolution of the virtual printer in dots per inch
     #[arg(long, default_value = "300", value_parser = clap::value_parser!(u16).range(1..=600))]
@@ -91,19 +104,27 @@ async fn main() -> io::Result<()> {
         })?;
     let registry = PrinterRegistry::new(load_or_create_namespace(&state_dir)?);
     let dpi = NonZeroU16::new(args.virtual_dpi).expect("CLI validates a positive resolution");
+    let site = PrinterSite {
+        location: args.printer_location,
+        organization: args.printer_organization,
+        organizational_unit: args.printer_organizational_unit,
+    };
     let mut manager = BackendManager::new();
-    manager.register(Arc::new(
-        VirtualBackend::new(dpi, args.virtual_printers)
-            .with_print_speed(
-                args.virtual_pages_per_minute,
-                args.virtual_color_pages_per_minute,
-            )
-            .with_site(PrinterSite {
-                location: args.printer_location,
-                organization: args.printer_organization,
-                organizational_unit: args.printer_organizational_unit,
-            }),
-    ))?;
+    if !args.no_virtual {
+        manager.register(Arc::new(
+            VirtualBackend::new(dpi, args.virtual_printers)
+                .with_print_speed(
+                    args.virtual_pages_per_minute,
+                    args.virtual_color_pages_per_minute,
+                )
+                .with_site(site.clone()),
+        ))?;
+    }
+    #[cfg(feature = "mijia")]
+    if args.mijia {
+        let bluetooth = Arc::new(BluetoothHub::new());
+        manager.register(Arc::new(MijiaBackend::new(bluetooth).with_site(site)))?;
+    }
     let manager = Arc::new(manager);
     let shutdown = CancellationToken::new();
     let mut snapshots = registry.subscribe();
