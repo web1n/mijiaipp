@@ -15,6 +15,7 @@ async fn unsupported_major_version_returns_closest_version_and_original_id() {
     let context = RequestContext {
         printer: None,
         authority: &authority,
+        local_port: 8631,
         path: "/ipp/virtual",
         queue_path: "/ipp/virtual",
         peer: "127.0.0.1".parse().unwrap(),
@@ -50,10 +51,12 @@ fn invalid_host_port_does_not_default_to_631() {
 #[test]
 fn accepts_resolved_ip_host_with_mdns_printer_uri() {
     let http_host: Authority = "192.168.1.20:8631".parse().unwrap();
+    let host_without_port: Authority = "rustipp-1234.local".parse().unwrap();
     let mdns_target: Authority = "rustipp-1234.local.:8631".parse().unwrap();
     let wrong_port: Authority = "rustipp-1234.local.:9999".parse().unwrap();
-    assert!(compatible_authority(&mdns_target, &http_host));
-    assert!(!compatible_authority(&wrong_port, &http_host));
+    assert!(compatible_authority(&mdns_target, &http_host, 8631));
+    assert!(compatible_authority(&mdns_target, &host_without_port, 8631));
+    assert!(!compatible_authority(&wrong_port, &http_host, 8631));
 }
 
 #[test]

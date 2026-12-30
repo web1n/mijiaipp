@@ -50,6 +50,7 @@ const VERSION_UNSUPPORTED: u16 = 0x0503;
 struct RequestContext<'a> {
     printer: Option<&'a Printer>,
     authority: &'a Authority,
+    local_port: u16,
     path: &'a str,
     queue_path: &'a str,
     peer: IpAddr,
@@ -60,8 +61,16 @@ struct RequestContext<'a> {
 }
 
 impl RequestContext<'_> {
+    fn response_authority(&self) -> String {
+        if self.authority.port_u16().is_some() {
+            self.authority.as_str().to_owned()
+        } else {
+            format!("{}:{}", self.authority.host(), self.local_port)
+        }
+    }
+
     fn printer_uri(&self) -> String {
-        format!("ipp://{}{}", self.authority, self.queue_path)
+        format!("ipp://{}{}", self.response_authority(), self.queue_path)
     }
 
     fn wall_time(&self, instant: Instant) -> Option<OffsetDateTime> {
@@ -173,7 +182,6 @@ async fn handle(
         return Err(CHARSET_UNSUPPORTED);
     }
     let printer = context.printer.ok_or(NOT_FOUND)?;
-    let authority = context.authority;
     let target = jobs::target(request.code, operation, context)?;
     if matches!(
         request.code,
@@ -267,15 +275,16 @@ async fn handle(
             context.wall_time(printer.configured_at),
         ),
     ]);
+    let response_authority = context.response_authority();
     attributes.push(text(
         "printer-more-info",
         URI,
-        &format!("http://{authority}/about"),
+        &format!("http://{response_authority}/about"),
     ));
     attributes.push(Attribute::many(
         "printer-icons",
         http::PRINTER_ICONS
-            .map(|(path, _)| Value::scalar(URI, format!("http://{authority}{path}"))),
+            .map(|(path, _)| Value::scalar(URI, format!("http://{response_authority}{path}"))),
     ));
     let requested = attribute(operation, "requested-attributes")
         .map(|attribute| {
@@ -312,7 +321,12 @@ async fn handle(
     Ok((OK, groups.into_iter().collect()))
 }
 
-fn target_uri(attr: &Attribute, name: &str, authority: &Authority) -> Result<Uri, u16> {
+fn target_uri(
+    attr: &Attribute,
+    name: &str,
+    authority: &Authority,
+    local_port: u16,
+) -> Result<Uri, u16> {
     let value = required_string(attr, name, URI)?;
     if value.contains('#') {
         return Err(BAD_REQUEST);
@@ -322,10 +336,11 @@ fn target_uri(attr: &Attribute, name: &str, authority: &Authority) -> Result<Uri
         return Err(URI_SCHEME_UNSUPPORTED);
     }
     let target = uri.authority().ok_or(BAD_REQUEST)?;
-    if uri.query().is_some() || !compatible_authority(target, authority) {
+    if uri.query().is_some() || !compatible_authority(target, authority, local_port) {
         tracing::debug!(
             uri = %value,
             host = %authority,
+            local_port,
             "Rejected IPP target URI authority"
         );
         return Err(NOT_FOUND);
@@ -341,12 +356,14 @@ async fn document_empty(document: &mut (impl AsyncRead + Unpin)) -> Result<bool,
         .map_err(|_| BAD_REQUEST)
 }
 
-fn compatible_authority(target: &Authority, host: &Authority) -> bool {
+fn compatible_authority(target: &Authority, host: &Authority, local_port: u16) -> bool {
     if !valid_authority(target) {
         return false;
     }
-    let host_port = host.port_u16().unwrap_or(631);
-    target.port_u16().is_none_or(|port| port == host_port)
+    let allowed_port = host.port_u16().unwrap_or(local_port);
+    target
+        .port_u16()
+        .is_none_or(|port| port == allowed_port || port == local_port)
 }
 
 fn valid_authority(authority: &Authority) -> bool {

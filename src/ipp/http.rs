@@ -49,6 +49,7 @@ struct Service {
     registry: watch::Receiver<Arc<RegistrySnapshot>>,
     jobs: Jobs,
     backend: Arc<dyn Backend>,
+    local_port: u16,
     started: Instant,
     started_utc: OffsetDateTime,
     modified: SystemTime,
@@ -66,6 +67,7 @@ pub async fn serve(
         registry: registry.subscribe(),
         jobs: jobs.clone(),
         backend,
+        local_port: local.port(),
         started: Instant::now(),
         started_utc: OffsetDateTime::now_utc(),
         modified: httpdate::parse_http_date(&httpdate::fmt_http_date(SystemTime::now()))
@@ -171,6 +173,7 @@ impl Service {
         let context = RequestContext {
             printer: route.map(|(printer, _)| printer),
             authority: &authority,
+            local_port: self.local_port,
             path: &path,
             queue_path: route.map_or(path.as_str(), |(_, queue_path)| queue_path),
             peer,

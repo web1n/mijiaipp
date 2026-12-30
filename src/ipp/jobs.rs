@@ -68,7 +68,7 @@ pub(super) fn target(
         if attribute(operation, "job-id").is_some() {
             return Err(BAD_REQUEST);
         }
-        let uri = target_uri(attr, "job-uri", context.authority)?;
+        let uri = target_uri(attr, "job-uri", context.authority, context.local_port)?;
         let (parent, number) = uri.path().rsplit_once('/').ok_or(NOT_FOUND)?;
         if parent != path || (context.path != path && context.path != uri.path()) {
             return Err(NOT_FOUND);
@@ -81,7 +81,7 @@ pub(super) fn target(
             .ok_or(BAD_REQUEST);
     }
 
-    let uri = target_uri(attr, "printer-uri", context.authority)?;
+    let uri = target_uri(attr, "printer-uri", context.authority, context.local_port)?;
     let uri_path = uri.path().trim_end_matches('/');
     if uri_path != path {
         tracing::debug!(uri_path, queue_path = path, "IPP printer-uri path mismatch");
