@@ -181,6 +181,16 @@ impl BluetoothHub {
         }
     }
 
+    pub fn try_lock_device(&self, mac: MacAddress) -> Option<OwnedMutexGuard<()>> {
+        let lock = {
+            let mut map = self.device_locks.lock().unwrap();
+            map.entry(mac)
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        lock.try_lock_owned().ok()
+    }
+
     pub async fn lock_device(&self, mac: MacAddress) -> OwnedMutexGuard<()> {
         let lock = {
             let mut map = self.device_locks.lock().unwrap();
@@ -235,7 +245,6 @@ impl BluetoothHub {
             ))
         }
     }
-
 }
 
 #[cfg(test)]

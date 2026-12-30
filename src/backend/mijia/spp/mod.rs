@@ -61,7 +61,6 @@ pub(super) async fn probe(
     bluetooth: &BluetoothHub,
     mac: MacAddress,
 ) -> io::Result<(PrinterDeviceInfo, MixedStatus)> {
-    let _guard = bluetooth.lock_device(mac).await;
     let mut client = connect(bluetooth, mac).await?;
     let info = client.device_info().await?;
     let status = client.mixed_status().await?;

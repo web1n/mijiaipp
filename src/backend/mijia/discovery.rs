@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -11,12 +11,14 @@ use crate::printer::{PrinterState, StopReason};
 use crate::transport::bluetooth::{BluetoothHub, MacAddress, PairedDevice};
 
 use super::status::{map_mixed_status, mijia_offline_status, telemetry_from};
-
 use super::{MijiaBackend, spp};
 
 const NAME_PREFIX: &str = "米家口袋打印机Pro";
 const MODEL_RICOTT: &str = "xiaomi.printer.ricott";
-const PAIRED_POLL_INTERVAL: Duration = Duration::from_secs(12);
+const PAIRED_POLL_INTERVAL: Duration = Duration::from_secs(15);
+const STATUS_TICK_INTERVAL: Duration = Duration::from_secs(5);
+const OFFLINE_STATUS_INTERVAL: Duration = Duration::from_secs(25);
+const ONLINE_STATUS_INTERVAL: Duration = Duration::from_secs(50);
 
 impl MijiaBackend {
     pub(super) async fn run_discovery(
@@ -29,27 +31,35 @@ impl MijiaBackend {
 
         let mut state = DiscoveryState::default();
 
+        // Initial paired device check and full SPP probe
         state.refresh_paired(&self.bluetooth).await;
-        state.reconcile(self, &mut discovery, true).await;
+        state.reconcile_paired(self, &mut discovery, true).await;
         discovery.mark_ready();
 
         let now = tokio::time::Instant::now();
         let mut paired_tick =
             tokio::time::interval_at(now + PAIRED_POLL_INTERVAL, PAIRED_POLL_INTERVAL);
         paired_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut status_tick =
+            tokio::time::interval_at(now + STATUS_TICK_INTERVAL, STATUS_TICK_INTERVAL);
+        status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => break,
                 _ = paired_tick.tick() => {
                     state.refresh_paired(&self.bluetooth).await;
-                    state.reconcile(self, &mut discovery, false).await;
+                    state.reconcile_paired(self, &mut discovery, false).await;
+                }
+                _ = status_tick.tick() => {
+                    state.poll_status(self, &mut discovery).await;
                 }
                 Some((mac, status)) = status_rx.recv() => {
                     if let Some(entry) = state.tracked.get_mut(&mac) {
                         let is_online =
                             status.state != PrinterState::Stopped(StopReason::Offline);
                         entry.online = is_online;
+                        entry.last_probe = Instant::now();
                         if is_online {
                             entry.verified = true;
                         }
@@ -63,7 +73,7 @@ impl MijiaBackend {
                     let Some(generation) = refreshed else { break };
                     debug!("Manual refresh requested for Mijia backend");
                     state.refresh_paired(&self.bluetooth).await;
-                    state.reconcile(self, &mut discovery, true).await;
+                    state.reconcile_paired(self, &mut discovery, true).await;
                     discovery.finish_refresh(generation);
                 }
             }
@@ -83,6 +93,7 @@ struct TrackedPrinter {
     name: String,
     online: bool,
     verified: bool,
+    last_probe: Instant,
 }
 
 impl DiscoveryState {
@@ -98,13 +109,17 @@ impl DiscoveryState {
         }
     }
 
-    async fn reconcile(
+    async fn reconcile_paired(
         &mut self,
         backend: &MijiaBackend,
         discovery: &mut Discovery,
         force_probe: bool,
     ) {
-        let mut all_candidates: BTreeMap<MacAddress, Option<String>> = BTreeMap::new();
+        if !self.paired_valid {
+            return;
+        }
+
+        let mut candidates: BTreeMap<MacAddress, String> = BTreeMap::new();
         for (&mac, dev) in &self.paired {
             let is_mijia_name = dev
                 .name
@@ -112,16 +127,21 @@ impl DiscoveryState {
                 .is_some_and(|n| n.starts_with(NAME_PREFIX));
             let was_verified = self.tracked.get(&mac).is_some_and(|t| t.verified);
             if is_mijia_name || was_verified {
-                all_candidates.insert(mac, dev.name.clone());
+                let name = dev
+                    .name
+                    .clone()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| format!("Mijia Pocket Printer Pro ({mac})"));
+                candidates.insert(mac, name);
             }
         }
 
-        // Remove devices no longer paired in the operating system
+        // Remove devices that were unpaired from the OS
         let gone: Vec<MacAddress> = self
             .tracked
             .keys()
             .copied()
-            .filter(|mac| self.paired_valid && !all_candidates.contains_key(mac))
+            .filter(|mac| !candidates.contains_key(mac))
             .collect();
         for mac in gone {
             self.tracked.remove(&mac);
@@ -130,66 +150,113 @@ impl DiscoveryState {
             });
         }
 
-        for (mac, opt_name) in all_candidates {
-            let key = DeviceKey::Named(mac.to_key());
-            let name = opt_name.unwrap_or_else(|| format!("Mijia Pocket Printer Pro ({mac})"));
-
+        for (mac, name) in candidates {
             let is_new = !self.tracked.contains_key(&mac);
-            let entry = self.tracked.entry(mac).or_insert_with(|| TrackedPrinter {
-                name: name.clone(),
-                online: false,
-                verified: false,
-            });
-            entry.name = name.clone();
-            let online = entry.online;
+            let online = {
+                let entry = self.tracked.entry(mac).or_insert_with(|| TrackedPrinter {
+                    name: name.clone(),
+                    online: false,
+                    verified: false,
+                    last_probe: Instant::now(),
+                });
+                entry.name = name.clone();
+                entry.online
+            };
 
-            // Ensure observed record carries the Bluetooth MAC address
             discovery.publish(DiscoveryEvent::Observed {
-                key: key.clone(),
+                key: DeviceKey::Named(mac.to_key()),
                 name: name.clone(),
                 address: Some(mac.to_string()),
                 online,
             });
 
             if force_probe || is_new {
-                match spp::probe(&backend.bluetooth, mac).await {
-                    Ok((info, mixed)) if info.model == MODEL_RICOTT => {
-                        info!(
-                            %mac,
-                            model = %info.model,
-                            fw = %info.fw_ver,
-                            battery = ?mixed.battery_level,
-                            category = %mixed.category,
-                            sub_category = %mixed.sub_category,
-                            error = mixed.error,
-                            sensor = mixed.sensor,
-                            "Verified paired Mijia printer"
-                        );
-                        if let Some(entry) = self.tracked.get_mut(&mac) {
-                            entry.online = true;
-                            entry.verified = true;
-                        }
-                        discovery.publish(DiscoveryEvent::Upsert {
-                            key,
-                            description: Box::new(backend.description_for(name)),
-                            status: map_mixed_status(&mixed, Some(telemetry_from(&info, &mixed))),
-                        });
-                    }
-                    Ok((info, _)) => {
-                        warn!(%mac, model = %info.model, "Ignoring unsupported printer model");
-                    }
-                    Err(error) => {
-                        debug!(%mac, %error, "Paired Mijia printer is currently unreachable");
-                        if let Some(entry) = self.tracked.get_mut(&mac) {
-                            entry.online = false;
-                        }
-                        discovery.publish(DiscoveryEvent::Upsert {
-                            key,
-                            description: Box::new(backend.description_for(name)),
-                            status: mijia_offline_status(),
-                        });
-                    }
+                self.probe_and_publish(backend, discovery, mac, name, false)
+                    .await;
+            }
+        }
+    }
+
+    async fn poll_status(&mut self, backend: &MijiaBackend, discovery: &mut Discovery) {
+        let now = Instant::now();
+        let due: Vec<(MacAddress, String)> = self
+            .tracked
+            .iter()
+            .filter_map(|(&mac, entry)| {
+                let interval = if entry.online {
+                    ONLINE_STATUS_INTERVAL
+                } else {
+                    OFFLINE_STATUS_INTERVAL
+                };
+                (now.saturating_duration_since(entry.last_probe) >= interval)
+                    .then(|| (mac, entry.name.clone()))
+            })
+            .collect();
+
+        for (mac, name) in due {
+            self.probe_and_publish(backend, discovery, mac, name, true)
+                .await;
+        }
+    }
+
+    async fn probe_and_publish(
+        &mut self,
+        backend: &MijiaBackend,
+        discovery: &mut Discovery,
+        mac: MacAddress,
+        name: String,
+        background: bool,
+    ) {
+        let _guard = if background {
+            let Some(guard) = backend.bluetooth.try_lock_device(mac) else {
+                return;
+            };
+            guard
+        } else {
+            backend.bluetooth.lock_device(mac).await
+        };
+        if let Some(entry) = self.tracked.get_mut(&mac) {
+            entry.last_probe = Instant::now();
+        }
+        let key = DeviceKey::Named(mac.to_key());
+        match spp::probe(&backend.bluetooth, mac).await {
+            Ok((info, mixed)) if info.model == MODEL_RICOTT => {
+                info!(
+                    %mac,
+                    model = %info.model,
+                    fw = %info.fw_ver,
+                    battery = ?mixed.battery_level,
+                    category = %mixed.category,
+                    sub_category = %mixed.sub_category,
+                    error = mixed.error,
+                    sensor = mixed.sensor,
+                    "Verified paired Mijia printer"
+                );
+                if let Some(entry) = self.tracked.get_mut(&mac) {
+                    entry.online = true;
+                    entry.verified = true;
+                    entry.last_probe = Instant::now();
                 }
+                discovery.publish(DiscoveryEvent::Upsert {
+                    key,
+                    description: Box::new(backend.description_for(name)),
+                    status: map_mixed_status(&mixed, Some(telemetry_from(&info, &mixed))),
+                });
+            }
+            Ok((info, _)) => {
+                warn!(%mac, model = %info.model, "Ignoring unsupported printer model");
+            }
+            Err(error) => {
+                debug!(%mac, %error, "Paired Mijia printer is currently unreachable");
+                if let Some(entry) = self.tracked.get_mut(&mac) {
+                    entry.online = false;
+                    entry.last_probe = Instant::now();
+                }
+                discovery.publish(DiscoveryEvent::Upsert {
+                    key,
+                    description: Box::new(backend.description_for(name)),
+                    status: mijia_offline_status(),
+                });
             }
         }
     }
