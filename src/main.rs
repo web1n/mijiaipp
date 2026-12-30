@@ -111,6 +111,7 @@ async fn main() -> io::Result<()> {
             result = &mut discovery => return discovery_ended(result),
             result = snapshots.changed() => result.map_err(io::Error::other)?,
         }
+        let stopping = shutdown_signal()?;
         let listener = TcpListener::bind(args.listen).await?;
         let jobs = Jobs::new(&state_dir);
         let server = async {
@@ -137,7 +138,7 @@ async fn main() -> io::Result<()> {
         tokio::select! {
             result = &mut discovery => return discovery_ended(result),
             result = &mut server => result,
-            result = tokio::signal::ctrl_c() => {
+            result = stopping => {
                 shutdown.cancel();
                 server.await.and(result)
             }
@@ -147,6 +148,22 @@ async fn main() -> io::Result<()> {
     shutdown.cancel();
     discovery.await?;
     result
+}
+
+fn shutdown_signal() -> io::Result<impl Future<Output = io::Result<()>>> {
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+
+    Ok(async move {
+        #[cfg(unix)]
+        return tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        };
+
+        #[cfg(not(unix))]
+        tokio::signal::ctrl_c().await
+    })
 }
 
 async fn serve(
