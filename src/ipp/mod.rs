@@ -314,6 +314,15 @@ async fn handle(
             || requested.contains(attr.name.as_str())
             || requested.contains(group)
     });
+    let returned: Vec<&str> = attributes.iter().map(|attr| attr.name.as_str()).collect();
+    tracing::debug!(
+        peer = %context.peer,
+        ?requested,
+        returned = returned.len(),
+        has_model = returned.contains(&"printer-make-and-model"),
+        has_media_db = returned.contains(&"media-col-database"),
+        "Served Get-Printer-Attributes"
+    );
     let groups = (!attributes.is_empty()).then_some(Group {
         tag: PRINTER,
         attributes,
