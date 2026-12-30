@@ -1,303 +1,171 @@
-use std::io::{self, Write};
-use std::net::SocketAddr;
-use std::num::{NonZeroU8, NonZeroU16};
-use std::path::PathBuf;
-use std::sync::Arc;
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use clap::Parser;
-#[cfg(feature = "mijia")]
-use rustipp::backend::MijiaBackend;
-use rustipp::backend::{Backend, BackendManager, VirtualBackend};
+mod commands;
+mod tray;
+
+use std::io;
+use std::num::{NonZeroU8, NonZeroU16};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rustipp::backend::{Backend, BackendManager, MijiaBackend, VirtualBackend};
 use rustipp::job::Jobs;
-use rustipp::printer::{PrinterRegistry, PrinterSite, load_or_create_namespace};
-#[cfg(feature = "mijia")]
+use rustipp::printer::{PrinterRegistry, load_or_create_namespace};
 use rustipp::transport::bluetooth::BluetoothHub;
 use rustipp::{dnssd, ipp};
+use tauri::Manager;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use tracing_subscriber::EnvFilter;
 
-#[derive(Parser)]
-#[command(version, about = "Manage local printers for IPP")]
-struct Args {
-    /// Print the discovered virtual printer and exit
-    #[arg(long)]
-    list_printers: bool,
+const IPP_ADDRESS: &str = "0.0.0.0:8631";
 
-    /// Print all observed devices and exit
-    #[arg(long)]
-    list_devices: bool,
-
-    /// Disable the builtin virtual printer backend
-    #[arg(long)]
-    no_virtual: bool,
-
-    /// Enable the Mijia Pocket Photo Printer Pro Bluetooth backend
-    #[cfg(feature = "mijia")]
-    #[arg(long)]
-    mijia: bool,
-
-    /// Resolution of the virtual printer in dots per inch
-    #[arg(long, default_value = "300", value_parser = clap::value_parser!(u16).range(1..=600))]
-    virtual_dpi: u16,
-
-    /// Number of independent virtual printers
-    #[arg(long, default_value = "1")]
-    virtual_printers: NonZeroU8,
-
-    /// Nominal monochrome pages per minute for virtual printers
-    #[arg(long, default_value_t = VirtualBackend::DEFAULT_PAGES_PER_MINUTE)]
-    virtual_pages_per_minute: u16,
-
-    /// Nominal color pages per minute for virtual printers
-    #[arg(long, default_value_t = VirtualBackend::DEFAULT_PAGES_PER_MINUTE)]
-    virtual_color_pages_per_minute: u16,
-
-    /// IPP listen address
-    #[arg(long, default_value = "127.0.0.1:8631")]
-    listen: SocketAddr,
-
-    /// Disable DNS-SD publishing on a LAN listener
-    #[arg(long)]
-    no_dnssd: bool,
-
-    /// Directory for persistent printer identity
-    #[arg(long)]
-    state_dir: Option<PathBuf>,
-
-    /// Location shown to IPP and Bonjour clients
-    #[arg(long, default_value = "", value_parser = printer_text::<127>)]
-    printer_location: String,
-
-    /// Organization shown to IPP clients
-    #[arg(long, default_value = "", value_parser = printer_text::<1023>)]
-    printer_organization: String,
-
-    /// Department or organizational unit shown to IPP clients
-    #[arg(long, default_value = "", value_parser = printer_text::<1023>)]
-    printer_organizational_unit: String,
-}
-
-fn printer_text<const LIMIT: usize>(value: &str) -> Result<String, String> {
-    if value.len() > LIMIT {
-        return Err(format!("Printer text must be at most {LIMIT} bytes"));
-    }
-    if value.chars().any(char::is_control) {
-        return Err("Printer text must not contain control characters".into());
-    }
-    Ok(value.into())
+struct Desktop {
+    jobs: Jobs,
+    registry: PrinterRegistry,
+    manager: Arc<BackendManager>,
+    ready: AtomicBool,
+    error: Mutex<Option<String>>,
+    shutdown: CancellationToken,
 }
 
 fn main() -> io::Result<()> {
-    #[cfg(all(target_os = "macos", feature = "bluetooth"))]
-    {
-        rustipp::transport::bluetooth::run_macos_main_loop(run_runtime)
-    }
-    #[cfg(not(all(target_os = "macos", feature = "bluetooth")))]
-    {
-        run_runtime()
-    }
-}
-
-fn run_runtime() -> io::Result<()> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?
-        .block_on(async_main())
-}
-
-async fn async_main() -> io::Result<()> {
-    let args = Args::parse();
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
         .with_writer(io::stderr)
         .init();
+    let enable_virtual_printer = std::env::args_os().skip(1).any(|arg| arg == "--virtual");
+    let app = tauri::Builder::default()
+        .on_window_event(tray::handle_window_event)
+        .setup(move |app| {
+            tray::setup(app)?;
+            #[cfg(target_os = "macos")]
+            rustipp::transport::bluetooth::install_desktop_loop()?;
+            let data = dirs::data_local_dir()
+                .ok_or_else(|| io::Error::other("Local data directory unavailable"))?;
+            let state_dir = data.join("rustipp");
+            let mut manager = BackendManager::new();
+            if enable_virtual_printer {
+                manager.register(Arc::new(VirtualBackend::new(
+                    NonZeroU16::new(300).unwrap(),
+                    NonZeroU8::MIN,
+                )))?;
+            }
+            manager.register(Arc::new(MijiaBackend::new(Arc::new(BluetoothHub::new()))))?;
+            let desktop = Arc::new(Desktop {
+                registry: PrinterRegistry::new(load_or_create_namespace(&state_dir)?),
+                jobs: Jobs::new(&state_dir),
+                manager: Arc::new(manager),
+                ready: AtomicBool::new(false),
+                error: Mutex::new(None),
+                shutdown: CancellationToken::new(),
+            });
+            app.manage(desktop.clone());
+            #[cfg(target_os = "macos")]
+            pump_bluetooth(app.handle().clone(), desktop.clone());
 
-    let state_dir = args
-        .state_dir
-        .or_else(|| dirs::data_local_dir().map(|dir| dir.join("rustipp")))
-        .ok_or_else(|| {
-            io::Error::other("Use --state-dir when the local data directory is unavailable")
-        })?;
-    let registry = PrinterRegistry::new(load_or_create_namespace(&state_dir)?);
-    let dpi = NonZeroU16::new(args.virtual_dpi).expect("CLI validates a positive resolution");
-    let site = PrinterSite {
-        location: args.printer_location,
-        organization: args.printer_organization,
-        organizational_unit: args.printer_organizational_unit,
-    };
-    let mut manager = BackendManager::new();
-    if !args.no_virtual {
-        manager.register(Arc::new(
-            VirtualBackend::new(dpi, args.virtual_printers)
-                .with_print_speed(
-                    args.virtual_pages_per_minute,
-                    args.virtual_color_pages_per_minute,
-                )
-                .with_site(site.clone()),
-        ))?;
-    }
-    #[cfg(feature = "mijia")]
-    if args.mijia {
-        let bluetooth = Arc::new(BluetoothHub::new());
-        manager.register(Arc::new(MijiaBackend::new(bluetooth).with_site(site)))?;
-    }
-    let manager = Arc::new(manager);
-    let shutdown = CancellationToken::new();
-    let mut snapshots = registry.subscribe();
-    let discovery = manager.discover_all(&registry, shutdown.clone());
-    tokio::pin!(discovery);
-
-    let result = if args.list_printers || args.list_devices {
-        tokio::select! {
-            result = &mut discovery => return discovery_ended(result),
-            () = manager.wait_ready() => {
-                let snapshot = snapshots.borrow_and_update().clone();
-                let mut output = io::stdout().lock();
-                if args.list_devices {
-                    for device in snapshot.devices.values() {
-                        let address = device.address.as_deref().unwrap_or("-");
-                        let printer_id = device
-                            .printer_id
-                            .map_or_else(|| "-".into(), |id| id.to_string());
-                        let mut extras = Vec::new();
-                        if let Some(telemetry) = &device.telemetry {
-                            if let Some(fw) = &telemetry.firmware_version {
-                                extras.push(format!("fw={fw}"));
-                            }
-                            if let Some(battery) = telemetry.battery_level {
-                                extras.push(format!("battery={battery}%"));
-                            }
-                        }
-                        if extras.is_empty() {
-                            writeln!(
-                                output,
-                                "{}\t{}\t{}\tonline={}\t{}",
-                                device.name,
-                                device.backend,
-                                address,
-                                device.online,
-                                printer_id
-                            )?;
-                        } else {
-                            writeln!(
-                                output,
-                                "{}\t{}\t{}\tonline={}\t{}\t{}",
-                                device.name,
-                                device.backend,
-                                address,
-                                device.online,
-                                printer_id,
-                                extras.join("\t")
-                            )?;
-                        }
+            tauri::async_runtime::spawn(run_ipp(desktop.clone()));
+            tauri::async_runtime::spawn(async move {
+                let discovery = desktop
+                    .manager
+                    .discover_all(&desktop.registry, desktop.shutdown.clone());
+                tokio::pin!(discovery);
+                let result = tokio::select! {
+                    result = &mut discovery => result,
+                    () = desktop.manager.wait_ready() => {
+                        desktop.ready.store(true, Ordering::Relaxed);
+                        discovery.await
                     }
-                } else {
-                    for printer in snapshot.printers.values() {
-                        let dpi = printer.description.capabilities.resolutions[0].x_dpi;
-                        writeln!(
-                            output,
-                            "{}\t{}\t{} dpi\t{}",
-                            printer.description.name,
-                            printer.resource_path,
-                            dpi,
-                            printer.id
-                        )?;
-                    }
+                };
+                if let Err(error) = result {
+                    *desktop.error.lock().unwrap() = Some(error.to_string());
                 }
-                Ok(())
-            }
+                desktop.ready.store(true, Ordering::Relaxed);
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::discovery_snapshot,
+            commands::refresh_devices,
+        ])
+        .build(tauri::generate_context!())
+        .map_err(io::Error::other)?;
+    app.run(|handle, event| match event {
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => tray::show_window(handle),
+        tauri::RunEvent::Exit => {
+            handle.state::<Arc<Desktop>>().shutdown.cancel();
         }
-    } else {
-        tokio::select! {
-            result = &mut discovery => return discovery_ended(result),
-            () = manager.wait_ready() => {}
-        }
-        let stopping = shutdown_signal()?;
-        let listener = TcpListener::bind(args.listen).await?;
-        let jobs = Jobs::new(&state_dir);
-        let backend: Arc<dyn Backend> = manager.clone();
-        let server = async {
-            let network = async {
-                let result = serve(
-                    listener,
-                    &registry,
-                    &jobs,
-                    backend.clone(),
-                    shutdown.clone(),
-                    !args.no_dnssd,
-                )
-                .await;
-                shutdown.cancel();
-                result
-            };
-            tokio::join!(
-                network,
-                jobs.run(&registry, backend.clone(), shutdown.clone())
-            )
-            .0
-        };
-        tokio::pin!(server);
-        tokio::select! {
-            result = &mut discovery => return discovery_ended(result),
-            result = &mut server => result,
-            result = stopping => {
-                shutdown.cancel();
-                server.await.and(result)
-            }
-        }
-    };
-
-    shutdown.cancel();
-    discovery.await?;
-    result
+        _ => {}
+    });
+    Ok(())
 }
 
-fn shutdown_signal() -> io::Result<impl Future<Output = io::Result<()>>> {
-    #[cfg(unix)]
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-
-    Ok(async move {
-        #[cfg(unix)]
-        return tokio::select! {
-            result = tokio::signal::ctrl_c() => result,
-            _ = terminate.recv() => Ok(()),
-        };
-
-        #[cfg(not(unix))]
-        tokio::signal::ctrl_c().await
-    })
+#[cfg(target_os = "macos")]
+fn pump_bluetooth(app: tauri::AppHandle, desktop: Arc<Desktop>) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(25));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                () = desktop.shutdown.cancelled() => break,
+                _ = interval.tick() => {}
+            }
+            let (send, receive) = tokio::sync::oneshot::channel();
+            if app
+                .run_on_main_thread(move || {
+                    rustipp::transport::bluetooth::tick_desktop_loop();
+                    let _ = send.send(());
+                })
+                .is_err()
+            {
+                break;
+            }
+            if receive.await.is_err() {
+                break;
+            }
+        }
+    });
 }
 
-async fn serve(
-    listener: TcpListener,
-    registry: &PrinterRegistry,
-    jobs: &Jobs,
-    backend: Arc<dyn Backend>,
-    shutdown: CancellationToken,
-    publish: bool,
-) -> io::Result<()> {
-    let address = listener.local_addr()?;
-    if !publish || address.ip().is_loopback() {
-        return ipp::serve(listener, registry, jobs, backend, shutdown).await;
+async fn run_ipp(desktop: Arc<Desktop>) {
+    if let Err(error) = serve_ipp(&desktop).await {
+        *desktop.error.lock().unwrap() = Some(format!("IPP {IPP_ADDRESS} · {error}"));
     }
-
-    let http = async {
-        let result = ipp::serve(listener, registry, jobs, backend, shutdown.clone()).await;
-        shutdown.cancel();
-        result
-    };
-    let discovery = async {
-        let result = dnssd::publish(address, registry, shutdown.clone()).await;
-        shutdown.cancel();
-        result
-    };
-    let (http, discovery) = tokio::join!(http, discovery);
-    discovery.and(http)
 }
 
-fn discovery_ended(result: io::Result<()>) -> io::Result<()> {
-    result.and(Err(io::Error::other(
-        "Virtual printer discovery ended unexpectedly",
-    )))
+async fn serve_ipp(desktop: &Desktop) -> io::Result<()> {
+    let listener = TcpListener::bind(IPP_ADDRESS).await?;
+    let address = listener.local_addr()?;
+    let shutdown = desktop.shutdown.child_token();
+    let backend: Arc<dyn Backend> = desktop.manager.clone();
+    let http = async {
+        let result = ipp::serve(
+            listener,
+            &desktop.registry,
+            &desktop.jobs,
+            backend.clone(),
+            shutdown.clone(),
+        )
+        .await;
+        shutdown.cancel();
+        result
+    };
+    let publish = async {
+        if let Err(error) = dnssd::publish(address, &desktop.registry, shutdown.clone()).await {
+            tracing::warn!(%error, "IPP DNS-SD registration failed");
+        }
+    };
+    let (result, _, _) = tokio::join!(
+        http,
+        publish,
+        desktop
+            .jobs
+            .run(&desktop.registry, backend.clone(), shutdown.clone())
+    );
+    result
 }

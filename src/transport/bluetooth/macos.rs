@@ -6,12 +6,9 @@ mod stream;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc as std_mpsc};
-use std::thread;
+use std::sync::{OnceLock, mpsc as std_mpsc};
 
 use objc2::MainThreadMarker;
-use objc2_foundation::{NSDate, NSRunLoop};
 use tokio::sync::{mpsc, oneshot};
 use tracing::debug;
 use uuid::Uuid;
@@ -108,31 +105,6 @@ impl MacOsBluetooth {
 
 thread_local! {
     static DESKTOP_WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) };
-}
-
-pub fn run_main_thread_loop<F, R>(f: F) -> R
-where
-    F: FnOnce() -> R + Send + 'static,
-    R: Send + 'static,
-{
-    install_desktop_loop().expect("Install Bluetooth on the macOS main thread");
-    let done = Arc::new(AtomicBool::new(false));
-    let worker_done = done.clone();
-    let handle = thread::Builder::new()
-        .name("rustipp-runtime".into())
-        .spawn(move || {
-            let result = f();
-            worker_done.store(true, Ordering::Release);
-            result
-        })
-        .expect("Failed to spawn runtime thread");
-    let run_loop = NSRunLoop::currentRunLoop();
-    while !done.load(Ordering::Acquire) {
-        tick_desktop_loop();
-        let until = NSDate::dateWithTimeIntervalSinceNow(0.025);
-        run_loop.runUntilDate(&until);
-    }
-    handle.join().expect("Runtime thread panicked")
 }
 
 pub fn install_desktop_loop() -> io::Result<()> {
