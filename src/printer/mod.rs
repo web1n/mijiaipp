@@ -63,6 +63,7 @@ pub struct PrinterSite {
 pub struct PrinterCapabilities {
     // The first value in each list is the backend default
     pub media: Vec<Media>,
+    pub input_trays: Vec<InputTray>,
     pub resolutions: Vec<Resolution>,
     pub color_modes: Vec<ColorMode>,
     pub qualities: Vec<PrintQuality>,
@@ -81,6 +82,20 @@ pub struct Media {
     pub width: u32,
     pub height: u32,
     pub margins: Margins,
+    pub source: Option<String>,
+    pub media_type: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InputTray {
+    pub name: String,
+    pub tray_type: &'static str,
+    // Dimensions in hundredths of a millimeter, or None when variable
+    pub media_feed: Option<u32>,
+    pub media_xfeed: Option<u32>,
+    // Capacity and level per PWG 5100.13 (-2 = unknown, -3 = some remaining)
+    pub max_capacity: i32,
+    pub level: i32,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

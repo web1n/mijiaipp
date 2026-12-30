@@ -283,6 +283,7 @@ mod tests {
                 site: Default::default(),
                 capabilities: PrinterCapabilities {
                     media: Vec::new(),
+                    input_trays: Vec::new(),
                     resolutions: Vec::new(),
                     color_modes: Vec::new(),
                     qualities: Vec::new(),

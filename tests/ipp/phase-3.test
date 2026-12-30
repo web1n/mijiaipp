@@ -28,6 +28,12 @@
     EXPECT identify-actions-default OF-TYPE keyword WITH-VALUE display
     EXPECT identify-actions-supported OF-TYPE keyword COUNT 1 WITH-VALUE display
     EXPECT media-col-database OF-TYPE collection COUNT 3
+    EXPECT media-source-supported OF-TYPE keyword COUNT 1 WITH-VALUE main
+    EXPECT media-type-supported OF-TYPE keyword COUNT 2 WITH-VALUE stationery
+    EXPECT media-type-supported WITH-VALUE photographic-glossy
+    EXPECT media-col-supported WITH-VALUE media-source
+    EXPECT media-col-supported WITH-VALUE media-type
+    EXPECT printer-input-tray OF-TYPE octetString COUNT 1 WITH-VALUE /name=main;/
     EXPECT print-quality-default OF-TYPE enum WITH-VALUE 4
     EXPECT print-quality-supported OF-TYPE enum COUNT 1 WITH-VALUE 4
     EXPECT job-creation-attributes-supported WITH-VALUE print-quality
@@ -146,6 +152,8 @@
             MEMBER integer x-dimension 5080
             MEMBER integer y-dimension 7620
         }
+        MEMBER keyword media-source main
+        MEMBER keyword media-type photographic-glossy
     }
 
     STATUS successful-ok

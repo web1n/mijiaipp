@@ -14,7 +14,10 @@ fn sheet_capabilities() -> PrinterCapabilities {
             width: 5080,
             height: 7620,
             margins: Margins::default(),
+            source: None,
+            media_type: None,
         }],
+        input_trays: Vec::new(),
         resolutions: vec![Resolution {
             x_dpi: dpi,
             y_dpi: dpi,
@@ -85,6 +88,8 @@ fn pwg_raster_uses_job_media_resolution_and_color() {
         width: 5_080,
         height: 5_080,
         margins: Margins::default(),
+        source: None,
+        media_type: None,
     });
     let dpi = NonZeroU16::new(75).unwrap();
     let resolution = Resolution {

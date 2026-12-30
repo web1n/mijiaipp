@@ -16,8 +16,8 @@ use tracing::{debug, info, warn};
 use super::{Backend, DeviceKey, Discovery, DiscoveryEvent};
 use crate::job::{Document, Job};
 use crate::printer::{
-    ColorMode, Margins, Media, PrintQuality, Printer, PrinterCapabilities, PrinterDescription,
-    PrinterSite, PrinterState, PrinterStatus, Resolution, Sides, StopReason,
+    ColorMode, InputTray, Margins, Media, PrintQuality, Printer, PrinterCapabilities,
+    PrinterDescription, PrinterSite, PrinterState, PrinterStatus, Resolution, Sides, StopReason,
 };
 use crate::transport::bluetooth::{BluetoothHub, MacAddress, PairedDevice, SPP_UUID};
 
@@ -336,6 +336,16 @@ fn photo_capabilities() -> PrinterCapabilities {
             width: 5_080,
             height: 7_620,
             margins: Margins::default(),
+            source: Some("main".into()),
+            media_type: Some("photographic-glossy".into()),
+        }],
+        input_trays: vec![InputTray {
+            name: "main".into(),
+            tray_type: "sheetFeedAutoNonRemovableTray",
+            media_feed: Some(7_620),
+            media_xfeed: Some(5_080),
+            max_capacity: 10,
+            level: -3,
         }],
         resolutions: vec![Resolution {
             x_dpi: dpi,

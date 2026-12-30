@@ -7,7 +7,10 @@ use crate::printer::{
 };
 
 use super::jobs::OPERATIONS;
-use super::media::{MARGINS, MEDIA_MEMBERS, media_collection, media_name, media_size};
+use super::media::{
+    MARGINS, input_tray, media_col_supported, media_collection, media_name, media_size,
+    media_source,
+};
 use super::wire::{
     Attribute, CHARSET, DATE_TIME, ENUM, INTEGER, KEYWORD, LANGUAGE, MIME, NAME, NO_VALUE, RANGE,
     RESOLUTION, TEXT, UNKNOWN, URI, Value,
@@ -257,6 +260,26 @@ pub(crate) fn printer_attributes(
             .media
             .iter()
             .filter(|medium| status.ready_media.contains(&medium.key));
+        let mut media_sources = Vec::new();
+        for tray in &capabilities.input_trays {
+            if !media_sources.contains(&tray.name.as_str()) {
+                media_sources.push(tray.name.as_str());
+            }
+        }
+        for medium in &capabilities.media {
+            let source = media_source(medium);
+            if !media_sources.contains(&source) {
+                media_sources.push(source);
+            }
+        }
+        let mut media_types = Vec::new();
+        for medium in &capabilities.media {
+            if let Some(media_type) = medium.media_type.as_deref()
+                && !media_types.contains(&media_type)
+            {
+                media_types.push(media_type);
+            }
+        }
         attributes.extend([
             text("media-default", KEYWORD, media_name(&media.key)),
             Attribute::new("media-col-default", media_collection(media)),
@@ -282,8 +305,41 @@ pub(crate) fn printer_attributes(
                 ready.clone().map(|media| media_name(&media.key)),
             ),
             Attribute::many("media-col-ready", ready.map(media_collection)),
-            strings("media-col-supported", KEYWORD, MEDIA_MEMBERS),
+            strings(
+                "media-col-supported",
+                KEYWORD,
+                media_col_supported(!media_types.is_empty()),
+            ),
         ]);
+        if !media_sources.is_empty() {
+            attributes.push(strings(
+                "media-source-supported",
+                KEYWORD,
+                media_sources.iter().copied(),
+            ));
+        }
+        if !media_types.is_empty() {
+            attributes.push(strings(
+                "media-type-supported",
+                KEYWORD,
+                media_types.iter().copied(),
+            ));
+        }
+        if !capabilities.input_trays.is_empty()
+            && capabilities.input_trays.len() == media_sources.len()
+        {
+            let tray_empty = matches!(
+                effective_state,
+                PrinterState::Stopped(StopReason::MediaEmpty)
+            );
+            attributes.push(Attribute::many(
+                "printer-input-tray",
+                capabilities
+                    .input_trays
+                    .iter()
+                    .map(|tray| input_tray(tray, tray_empty)),
+            ));
+        }
         for (name, margin) in MARGINS {
             let margins: BTreeSet<_> = capabilities.media.iter().map(margin).collect();
             attributes.push(Attribute::many(

@@ -64,6 +64,7 @@ fn ipp_features_require_pwg_raster_and_jpeg_for_color() {
     let dpi = std::num::NonZeroU16::new(300).unwrap();
     let mut capabilities = crate::printer::PrinterCapabilities {
         media: Vec::new(),
+        input_trays: Vec::new(),
         resolutions: Vec::new(),
         color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
         qualities: Vec::new(),

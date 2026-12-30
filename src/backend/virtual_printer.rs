@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 use super::{Backend, DeviceKey, Discovery, DiscoveryEvent};
 use crate::job::{Document, Job, TEXT};
 use crate::printer::{
-    ColorMode, Margins, Media, PrintQuality, Printer, PrinterCapabilities, PrinterDescription,
-    PrinterSite, PrinterState, PrinterStatus, Resolution, Sides,
+    ColorMode, InputTray, Margins, Media, PrintQuality, Printer, PrinterCapabilities,
+    PrinterDescription, PrinterSite, PrinterState, PrinterStatus, Resolution, Sides,
 };
 
 pub struct VirtualBackend {
@@ -95,18 +95,24 @@ impl Backend for VirtualBackend {
                 width: 21_000,
                 height: 29_700,
                 margins: Margins::default(),
+                source: Some("main".into()),
+                media_type: Some("stationery".into()),
             },
             Media {
                 key: "na_letter_8.5x11in".into(),
                 width: 21_590,
                 height: 27_940,
                 margins: Margins::default(),
+                source: Some("main".into()),
+                media_type: Some("stationery".into()),
             },
             Media {
                 key: "photo-2x3".into(),
                 width: 5_080,
                 height: 7_620,
                 margins: Margins::default(),
+                source: Some("main".into()),
+                media_type: Some("photographic-glossy".into()),
             },
         ];
         let status = PrinterStatus {
@@ -116,6 +122,14 @@ impl Backend for VirtualBackend {
         };
         let capabilities = PrinterCapabilities {
             media,
+            input_trays: vec![InputTray {
+                name: "main".into(),
+                tray_type: "sheetFeedAutoNonRemovableTray",
+                media_feed: Some(29_700),
+                media_xfeed: Some(21_000),
+                max_capacity: 100,
+                level: 100,
+            }],
             resolutions: vec![self.resolution],
             color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
             qualities: vec![PrintQuality::Normal],

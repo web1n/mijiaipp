@@ -38,6 +38,7 @@ async fn updates_txt_and_withdraws_removed_queue() {
                     },
                     capabilities: PrinterCapabilities {
                         media: Vec::new(),
+                        input_trays: Vec::new(),
                         resolutions: vec![Resolution {
                             x_dpi: NonZeroU16::MIN,
                             y_dpi: NonZeroU16::MIN,
