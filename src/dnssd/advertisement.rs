@@ -35,6 +35,10 @@ impl Advertisement {
                 truncate(&printer.description.make_and_model, 252).into(),
             ),
             (
+                "product",
+                format!("({})", truncate(&printer.description.make_and_model, 245)),
+            ),
+            (
                 "Color",
                 flag(capabilities.color_modes.contains(&ColorMode::Color)),
             ),
