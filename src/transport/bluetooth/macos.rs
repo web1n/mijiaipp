@@ -101,6 +101,7 @@ define_class!(
 
         #[unsafe(method(rfcommChannelClosed:))]
         unsafe fn rfcomm_channel_closed(&self, _channel: Option<&IOBluetoothRFCOMMChannel>) {
+            debug!("macOS RFCOMM channel closed by peer");
             self.ivars().tx.lock().unwrap().take();
         }
     }

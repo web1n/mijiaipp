@@ -56,12 +56,40 @@ impl MijiaBackend {
 
     async fn probe_device(&self, mac: MacAddress) -> io::Result<(PrinterDeviceInfo, MixedStatus)> {
         let _guard = self.bluetooth.lock_device(mac).await;
-        let stream = self.bluetooth.connect_spp(mac, SPP_UUID).await?;
-        let mut client = MijiaClient::new(stream);
-        client.handshake().await?;
+        let mut client = self.connect_and_handshake(mac).await?;
         let info = client.device_info().await?;
         let status = client.mixed_status().await?;
         Ok((info, status))
+    }
+
+    async fn connect_and_handshake(
+        &self,
+        mac: MacAddress,
+    ) -> io::Result<MijiaClient<crate::transport::bluetooth::SppStream>> {
+        const MAX_ATTEMPTS: usize = 3;
+        let mut last_error = None;
+        for attempt in 1..=MAX_ATTEMPTS {
+            match self.bluetooth.connect_spp(mac, SPP_UUID).await {
+                Ok(stream) => {
+                    let mut client = MijiaClient::new(stream);
+                    match client.handshake().await {
+                        Ok(()) => return Ok(client),
+                        Err(error) => {
+                            warn!(%mac, attempt, %error, "Mijia SPP handshake attempt failed");
+                            last_error = Some(error);
+                        }
+                    }
+                }
+                Err(error) => {
+                    warn!(%mac, attempt, %error, "Mijia SPP connect attempt failed");
+                    last_error = Some(error);
+                }
+            }
+            if attempt < MAX_ATTEMPTS {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        Err(last_error.unwrap_or_else(|| io::Error::other("Unable to connect to Mijia printer")))
     }
 }
 
@@ -103,9 +131,7 @@ impl Backend for MijiaBackend {
         }
 
         let _guard = self.bluetooth.lock_device(mac).await;
-        let stream = self.bluetooth.connect_spp(mac, SPP_UUID).await?;
-        let mut client = MijiaClient::new(stream);
-        client.handshake().await?;
+        let mut client = self.connect_and_handshake(mac).await?;
 
         let copies = job.settings.copies.max(1);
         for copy in 0..copies {
