@@ -153,6 +153,7 @@ impl Backend for VirtualBackend {
                 status: status.clone(),
             });
         }
+        discovery.mark_ready();
         shutdown.cancelled().await;
         Ok(())
     }

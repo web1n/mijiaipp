@@ -1,13 +1,17 @@
+mod manager;
 mod virtual_printer;
 
 use std::io;
 
 use async_trait::async_trait;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::job::{Document, Job};
 use crate::printer::{Printer, PrinterDescription, PrinterRegistry, PrinterStatus};
 
+pub use manager::BackendManager;
+pub(crate) use manager::validate_backend_name;
 pub use virtual_printer::VirtualBackend;
 
 #[async_trait]
@@ -34,13 +38,22 @@ pub trait Backend: Send + Sync {
     async fn discover(&self, discovery: Discovery, shutdown: CancellationToken) -> io::Result<()>;
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum DeviceKey {
     Primary,
     Named(String),
 }
 
 pub enum DiscoveryEvent {
+    Observed {
+        key: DeviceKey,
+        name: String,
+        address: Option<String>,
+        online: bool,
+    },
+    DeviceGone {
+        key: DeviceKey,
+    },
     Upsert {
         key: DeviceKey,
         description: Box<PrinterDescription>,
@@ -58,10 +71,22 @@ pub enum DiscoveryEvent {
 pub struct Discovery {
     pub(crate) registry: PrinterRegistry,
     pub(crate) backend: &'static str,
+    pub(crate) refresh: watch::Receiver<u64>,
+    pub(crate) ready: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl Discovery {
     pub fn publish(&mut self, event: DiscoveryEvent) {
         self.registry.apply(self.backend, event);
+    }
+
+    pub fn mark_ready(&mut self) {
+        if let Some(ready) = self.ready.take() {
+            let _ = ready.send(());
+        }
+    }
+
+    pub async fn wait_refresh(&mut self) -> bool {
+        self.refresh.changed().await.is_ok()
     }
 }

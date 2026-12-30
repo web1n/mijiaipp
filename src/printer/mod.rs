@@ -13,6 +13,16 @@ pub use identity::load_or_create_namespace;
 pub use registry::{PrinterRegistry, RegistrySnapshot};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObservedDevice {
+    pub backend: &'static str,
+    pub device_key: DeviceKey,
+    pub name: String,
+    pub address: Option<String>,
+    pub online: bool,
+    pub printer_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Printer {
     pub id: Uuid,
     pub backend: &'static str,

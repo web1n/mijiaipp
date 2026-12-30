@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use rustipp::backend::{Backend, VirtualBackend};
+use rustipp::backend::{Backend, BackendManager, VirtualBackend};
 use rustipp::job::Jobs;
 use rustipp::printer::{PrinterRegistry, PrinterSite, load_or_create_namespace};
 use rustipp::{dnssd, ipp};
@@ -19,6 +19,10 @@ struct Args {
     /// Print the discovered virtual printer and exit
     #[arg(long)]
     list_printers: bool,
+
+    /// Print all observed devices and exit
+    #[arg(long)]
+    list_devices: bool,
 
     /// Resolution of the virtual printer in dots per inch
     #[arg(long, default_value = "300", value_parser = clap::value_parser!(u16).range(1..=600))]
@@ -87,7 +91,8 @@ async fn main() -> io::Result<()> {
         })?;
     let registry = PrinterRegistry::new(load_or_create_namespace(&state_dir)?);
     let dpi = NonZeroU16::new(args.virtual_dpi).expect("CLI validates a positive resolution");
-    let backend = Arc::new(
+    let mut manager = BackendManager::new();
+    manager.register(Arc::new(
         VirtualBackend::new(dpi, args.virtual_printers)
             .with_print_speed(
                 args.virtual_pages_per_minute,
@@ -98,35 +103,60 @@ async fn main() -> io::Result<()> {
                 organization: args.printer_organization,
                 organizational_unit: args.printer_organizational_unit,
             }),
-    );
+    ))?;
+    let manager = Arc::new(manager);
     let shutdown = CancellationToken::new();
     let mut snapshots = registry.subscribe();
-    let discovery = registry.discover(backend.as_ref(), shutdown.clone());
+    let discovery = manager.discover_all(&registry, shutdown.clone());
     tokio::pin!(discovery);
 
-    let result = if args.list_printers {
+    let result = if args.list_printers || args.list_devices {
         tokio::select! {
             result = &mut discovery => return discovery_ended(result),
-            result = snapshots.changed() => {
-                result.map_err(io::Error::other).and_then(|()| {
-                    let mut output = io::stdout().lock();
-                    for printer in snapshots.borrow_and_update().printers.values() {
-                        let dpi = printer.description.capabilities.resolutions[0].x_dpi;
-                        writeln!(output, "{}\t{}\t{} dpi\t{}",
-                            printer.description.name, printer.resource_path, dpi, printer.id)?;
+            () = manager.wait_ready() => {
+                let snapshot = snapshots.borrow_and_update().clone();
+                let mut output = io::stdout().lock();
+                if args.list_devices {
+                    for device in snapshot.devices.values() {
+                        let address = device.address.as_deref().unwrap_or("-");
+                        let printer_id = device
+                            .printer_id
+                            .map_or_else(|| "-".into(), |id| id.to_string());
+                        writeln!(
+                            output,
+                            "{}\t{}\t{}\tonline={}\t{}",
+                            device.name,
+                            device.backend,
+                            address,
+                            device.online,
+                            printer_id
+                        )?;
                     }
-                    Ok(())
-                })
+                } else {
+                    for printer in snapshot.printers.values() {
+                        let dpi = printer.description.capabilities.resolutions[0].x_dpi;
+                        writeln!(
+                            output,
+                            "{}\t{}\t{} dpi\t{}",
+                            printer.description.name,
+                            printer.resource_path,
+                            dpi,
+                            printer.id
+                        )?;
+                    }
+                }
+                Ok(())
             }
         }
     } else {
         tokio::select! {
             result = &mut discovery => return discovery_ended(result),
-            result = snapshots.changed() => result.map_err(io::Error::other)?,
+            () = manager.wait_ready() => {}
         }
         let stopping = shutdown_signal()?;
         let listener = TcpListener::bind(args.listen).await?;
         let jobs = Jobs::new(&state_dir);
+        let backend: Arc<dyn Backend> = manager.clone();
         let server = async {
             let network = async {
                 let result = serve(
