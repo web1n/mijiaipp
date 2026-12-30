@@ -227,6 +227,10 @@ pub(crate) fn supports_orientation(format: &str) -> bool {
     matches!(format, JPEG | PDF)
 }
 
+pub(crate) fn attempts_pdl_override(format: &str) -> bool {
+    matches!(format, PDF | JPEG | PWG_RASTER | URF)
+}
+
 pub(crate) fn urf_capabilities(capabilities: &PrinterCapabilities) -> Vec<String> {
     if !capabilities
         .document_formats
@@ -257,83 +261,4 @@ pub(crate) fn urf_capabilities(capabilities: &PrinterCapabilities) -> Vec<String
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::Cursor;
-    use std::num::NonZeroU16;
-
-    use image::codecs::jpeg::JpegEncoder;
-
-    use super::*;
-    use crate::printer::{Margins, Sides};
-
-    fn sheet_capabilities() -> PrinterCapabilities {
-        let dpi = NonZeroU16::new(100).unwrap();
-        PrinterCapabilities {
-            media: vec![Media {
-                key: "photo-2x3".into(),
-                width: 5080,
-                height: 7620,
-                margins: Margins::default(),
-            }],
-            resolutions: vec![Resolution {
-                x_dpi: dpi,
-                y_dpi: dpi,
-            }],
-            color_modes: vec![ColorMode::Color, ColorMode::Monochrome],
-            qualities: Vec::new(),
-            output_bins: Vec::new(),
-            sides: vec![Sides::OneSided],
-            document_formats: vec![JPEG.into()],
-            copies: dpi..=dpi,
-            pages_per_minute: None,
-            color_pages_per_minute: None,
-        }
-    }
-
-    #[test]
-    fn renders_oriented_jpeg_to_selected_media_in_grayscale() {
-        let mut jpeg = Vec::new();
-        JpegEncoder::new(&mut jpeg)
-            .encode_image(&RgbImage::from_pixel(60, 20, Rgb([0, 0, 0])))
-            .unwrap();
-        let settings = PrintSettings {
-            orientation: None,
-            copies: 1,
-            page_ranges: Vec::new(),
-            overrides: vec![crate::job::PageOverride {
-                pages: std::iter::once(1..=1).collect(),
-                document_numbers: Vec::new(),
-                media: Some("photo-2x3".into()),
-                orientation: Some(Orientation::Landscape),
-                color: Some(ColorMode::Monochrome),
-            }],
-            media: None,
-            resolution: None,
-            color: Some(ColorMode::Color),
-            quality: None,
-            output_bin: None,
-            sides: None,
-        };
-        let count = render(
-            Cursor::new(jpeg),
-            JPEG,
-            &settings,
-            &sheet_capabilities(),
-            &CancellationToken::new(),
-            |page| {
-                let gray = page.as_luma8().unwrap();
-                assert_eq!(gray.dimensions(), (200, 300));
-                assert_eq!(gray.get_pixel(0, 150).0, [255]);
-                assert_eq!(gray.get_pixel(100, 0).0, [0]);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(count, 1);
-    }
-
-    #[test]
-    fn rejects_invalid_jpeg() {
-        assert!(decode_jpeg(Cursor::new(b"not a jpeg")).is_err());
-    }
-}
+mod tests;

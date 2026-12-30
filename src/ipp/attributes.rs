@@ -18,10 +18,12 @@ pub(crate) fn printer_attributes(
     uptime: i32,
     effective_state: PrinterState,
     queued_job_count: i32,
-    supports_orientation: bool,
+    document_format: Option<&str>,
     identify_actions: &[&str],
 ) -> Vec<Attribute> {
     let capabilities = &printer.description.capabilities;
+    let supports_orientation =
+        super::validation::supports_orientation(capabilities, document_format);
     let site = &printer.description.site;
     let status = &printer.status;
     let (state, reason, message) = match effective_state {
@@ -111,7 +113,11 @@ pub(crate) fn printer_attributes(
             KEYWORD,
             Compression::SUPPORTED.map(|(keyword, _)| keyword),
         ),
-        text("pdl-override-supported", KEYWORD, "not-attempted"),
+        text(
+            "pdl-override-supported",
+            KEYWORD,
+            super::validation::pdl_override(capabilities, document_format),
+        ),
         Attribute::new(
             "color-supported",
             Value::boolean(capabilities.color_modes.contains(&ColorMode::Color)),

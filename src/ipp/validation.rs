@@ -139,6 +139,27 @@ pub(super) fn supports_orientation(
     }
 }
 
+pub(super) fn pdl_override(
+    capabilities: &PrinterCapabilities,
+    format: Option<&str>,
+) -> &'static str {
+    use crate::document::{AUTO, attempts_pdl_override};
+
+    let attempted = if let Some(format) = format.filter(|&format| format != AUTO) {
+        attempts_pdl_override(format)
+    } else {
+        capabilities
+            .document_formats
+            .iter()
+            .any(|format| attempts_pdl_override(format))
+    };
+    if attempted {
+        "attempted"
+    } else {
+        "not-attempted"
+    }
+}
+
 fn template_supported(attr: &Attribute, capabilities: &PrinterCapabilities) -> bool {
     if attr.name == "page-ranges" {
         return true;

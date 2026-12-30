@@ -23,7 +23,7 @@ use crate::job::Jobs;
 use crate::printer::{ColorMode, Printer};
 
 use attributes::{date_time, printer_attributes, text};
-use validation::{supports_orientation, validate};
+use validation::validate;
 use wire::{
     Attribute, CHARSET, Group, Header, INTEGER, JOB, KEYWORD, LANGUAGE, MIME, OPERATION, PRINTER,
     UNSUPPORTED, URI, Value,
@@ -225,7 +225,7 @@ async fn handle(
         context.uptime_at(Instant::now()),
         state,
         queued_job_count,
-        supports_orientation(capabilities, document_format),
+        document_format,
         identify::actions(printer, context.backend),
     );
     if let Some(speed) = capabilities.pages_per_minute {

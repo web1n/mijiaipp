@@ -14,6 +14,7 @@
     EXPECT printer-geo-location OF-TYPE unknown
     EXPECT pages-per-minute OF-TYPE integer
     EXPECT pages-per-minute-color OF-TYPE integer
+    EXPECT pdl-override-supported OF-TYPE keyword WITH-VALUE attempted
     EXPECT printer-state OF-TYPE enum WITH-VALUE 3
     EXPECT printer-state-change-time OF-TYPE integer WITH-VALUE >0
     EXPECT printer-state-change-date-time OF-TYPE dateTime
@@ -81,9 +82,10 @@
     ATTR naturalLanguage attributes-natural-language en
     ATTR uri printer-uri $uri
     ATTR mimeMediaType document-format application/pdf
-    ATTR keyword requested-attributes orientation-requested-supported,job-creation-attributes-supported
+    ATTR keyword requested-attributes orientation-requested-supported,job-creation-attributes-supported,pdl-override-supported
     STATUS successful-ok
     EXPECT orientation-requested-supported OF-TYPE enum
+    EXPECT pdl-override-supported OF-TYPE keyword WITH-VALUE attempted
     EXPECT job-creation-attributes-supported WITH-VALUE orientation-requested
 }
 {
@@ -98,6 +100,7 @@
     STATUS successful-ok
     EXPECT !orientation-requested-supported
     EXPECT !orientation-requested-default
+    EXPECT pdl-override-supported OF-TYPE keyword WITH-VALUE attempted
     EXPECT job-creation-attributes-supported WITH-ALL-VALUES /^(copies|page-ranges|media|media-col|printer-resolution|print-color-mode|sides|print-quality|output-bin)$/
 }
 {
@@ -108,11 +111,13 @@
     ATTR charset attributes-charset utf-8
     ATTR naturalLanguage attributes-natural-language en
     ATTR uri printer-uri $uri
-    ATTR keyword requested-attributes printer-name,media-supported
+    ATTR mimeMediaType document-format text/plain
+    ATTR keyword requested-attributes printer-name,media-supported,pdl-override-supported
 
     STATUS successful-ok
     EXPECT printer-name
     EXPECT media-supported WITH-VALUE iso_a4_210x297mm
+    EXPECT pdl-override-supported OF-TYPE keyword WITH-VALUE not-attempted
     EXPECT !printer-uri-supported
     EXPECT !media-col-database
 }

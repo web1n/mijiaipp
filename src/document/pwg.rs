@@ -5,9 +5,11 @@ use image::{DynamicImage, GrayImage, RgbImage};
 use tokio_util::sync::CancellationToken;
 
 use crate::job::PrintSettings;
-use crate::printer::{PrinterCapabilities, Resolution};
+use crate::printer::{Media, PrinterCapabilities, Resolution};
 
-use super::{check_canceled, check_dimensions, invalid, media_pixels, output_color};
+use super::{
+    check_canceled, check_dimensions, invalid, media_pixels, output_color, place, target_size,
+};
 
 pub(super) const FORMAT: &str = "image/pwg-raster";
 pub(super) const TYPES: [&str; 4] = ["black_1", "sgray_1", "sgray_8", "srgb_8"];
@@ -36,11 +38,18 @@ pub(super) fn render(
         }
         let mut header = [0; HEADER_LEN];
         exact(&mut input, &mut header)?;
-        let page = Layout::parse(&header, settings, capabilities)?;
+        let (page, source_resolution) = Layout::parse(&header)?;
+        let source_media = raster_media(page.width, page.height, source_resolution, capabilities)?;
         let include = settings.includes_page(pages);
         let result = page.read(&mut input, include, token, false)?;
         if let Some(image) = result {
-            emit(output_color(image, settings.color))?;
+            emit(apply_raster_settings(
+                image,
+                &source_media.key,
+                source_resolution,
+                settings,
+                capabilities,
+            )?)?;
             selected += 1;
         }
     }
@@ -73,9 +82,16 @@ pub(super) fn render_urf(
         }
         let mut header = [0; 32];
         exact(&mut input, &mut header)?;
-        let page = Layout::parse_urf(&header, settings, capabilities)?;
+        let (page, source_resolution) = Layout::parse_urf(&header)?;
+        let source_media = raster_media(page.width, page.height, source_resolution, capabilities)?;
         if let Some(image) = page.read(&mut input, settings.includes_page(pages), token, true)? {
-            emit(output_color(image, settings.color))?;
+            emit(apply_raster_settings(
+                image,
+                &source_media.key,
+                source_resolution,
+                settings,
+                capabilities,
+            )?)?;
             selected += 1;
         }
     }
@@ -101,11 +117,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn parse(
-        header: &[u8; HEADER_LEN],
-        settings: &PrintSettings,
-        capabilities: &PrinterCapabilities,
-    ) -> io::Result<Self> {
+    fn parse(header: &[u8; HEADER_LEN]) -> io::Result<(Self, Resolution)> {
         if !header.starts_with(b"PwgRaster\0") {
             return Err(invalid("Invalid PWG Raster page header"));
         }
@@ -123,7 +135,6 @@ impl Layout {
             x_dpi: dpi(276).ok_or_else(|| invalid("Invalid PWG Raster X resolution"))?,
             y_dpi: dpi(280).ok_or_else(|| invalid("Invalid PWG Raster Y resolution"))?,
         };
-        check_media(width, height, resolution, settings, capabilities)?;
         let pixels = match (field(400), field(384), field(388), field(420)) {
             (3, 1, 1, 1) => Pixels::Black1,
             (18, 1, 1, 1) => Pixels::Gray1,
@@ -141,19 +152,18 @@ impl Layout {
                 "PWG Raster row length does not match its pixel layout",
             ));
         }
-        Ok(Self {
-            width,
-            height,
-            pixels,
-            stride,
-        })
+        Ok((
+            Self {
+                width,
+                height,
+                pixels,
+                stride,
+            },
+            resolution,
+        ))
     }
 
-    fn parse_urf(
-        header: &[u8; 32],
-        settings: &PrintSettings,
-        capabilities: &PrinterCapabilities,
-    ) -> io::Result<Self> {
+    fn parse_urf(header: &[u8; 32]) -> io::Result<(Self, Resolution)> {
         let field =
             |offset: usize| u32::from_be_bytes(header[offset..offset + 4].try_into().unwrap());
         let (width, height) = (field(12), field(16));
@@ -162,16 +172,10 @@ impl Layout {
             .ok()
             .and_then(NonZeroU16::new)
             .ok_or_else(|| invalid("Invalid Apple Raster resolution"))?;
-        check_media(
-            width,
-            height,
-            Resolution {
-                x_dpi: dpi,
-                y_dpi: dpi,
-            },
-            settings,
-            capabilities,
-        )?;
+        let resolution = Resolution {
+            x_dpi: dpi,
+            y_dpi: dpi,
+        };
         if header[2] >= 2 {
             return Err(invalid("Only simplex Apple Raster pages are supported"));
         }
@@ -180,12 +184,15 @@ impl Layout {
             (24, 1) => (Pixels::Rgb8, 3),
             _ => return Err(invalid("Unsupported Apple Raster pixel layout")),
         };
-        Ok(Self {
-            width,
-            height,
-            pixels,
-            stride: width as usize * samples,
-        })
+        Ok((
+            Self {
+                width,
+                height,
+                pixels,
+                stride: width as usize * samples,
+            },
+            resolution,
+        ))
     }
 
     fn read(
@@ -245,36 +252,40 @@ impl Layout {
     }
 }
 
-fn check_media(
+fn apply_raster_settings(
+    image: DynamicImage,
+    source_media: &str,
+    source_resolution: Resolution,
+    settings: &PrintSettings,
+    capabilities: &PrinterCapabilities,
+) -> io::Result<DynamicImage> {
+    let media = settings.media.as_deref().unwrap_or(source_media);
+    let resolution = settings.resolution.unwrap_or(source_resolution);
+    if media != source_media || resolution != source_resolution {
+        let sheet = target_size(Some(media), Some(resolution), capabilities)?;
+        Ok(place(image, sheet, settings.color))
+    } else {
+        Ok(output_color(image, settings.color))
+    }
+}
+
+fn raster_media(
     width: u32,
     height: u32,
     resolution: Resolution,
-    settings: &PrintSettings,
     capabilities: &PrinterCapabilities,
-) -> io::Result<()> {
-    if !capabilities.resolutions.contains(&resolution)
-        || settings
-            .resolution
-            .is_some_and(|requested| requested != resolution)
-    {
-        return Err(invalid(
-            "Raster resolution does not match the printer or job",
-        ));
+) -> io::Result<&Media> {
+    if !capabilities.resolutions.contains(&resolution) {
+        return Err(invalid("Raster resolution is not supported by the printer"));
     }
-    if !capabilities.media.iter().any(|media| {
-        let (x, y) = media_pixels(media, resolution);
-        width.abs_diff(x) <= 1
-            && height.abs_diff(y) <= 1
-            && settings
-                .media
-                .as_ref()
-                .is_none_or(|requested| requested == &media.key)
-    }) {
-        return Err(invalid(
-            "Raster dimensions do not match supported job media",
-        ));
-    }
-    Ok(())
+    capabilities
+        .media
+        .iter()
+        .find(|media| {
+            let (x, y) = media_pixels(media, resolution);
+            width.abs_diff(x) <= 1 && height.abs_diff(y) <= 1
+        })
+        .ok_or_else(|| invalid("Raster dimensions do not match supported job media"))
 }
 
 fn unpack_row(
