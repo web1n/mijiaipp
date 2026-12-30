@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use super::{Backend, DeviceKey, Discovery, DiscoveryEvent};
-use crate::job::{Document, Job};
+use crate::job::{Document, Job, JobProgress};
 use crate::printer::{
     ColorMode, DeviceTelemetry, InputTray, Margins, Media, PrintQuality, Printer,
     PrinterCapabilities, PrinterDescription, PrinterSite, PrinterState, PrinterStatus, Resolution,
@@ -103,7 +103,13 @@ impl Backend for MijiaBackend {
         "mijia"
     }
 
-    async fn print(&self, printer: &Printer, job: &Job, document: &mut Document) -> io::Result<()> {
+    async fn print(
+        &self,
+        printer: &Printer,
+        job: &Job,
+        document: &mut Document,
+        progress: &JobProgress,
+    ) -> io::Result<()> {
         let DeviceKey::Named(mac_str) = &printer.device_key else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -112,6 +118,7 @@ impl Backend for MijiaBackend {
         };
         let mac: MacAddress = mac_str.parse()?;
 
+        progress.report_stage(15, "rendering");
         // Render pages to images (using 520 dpi for PDF/JPEG to match native 1040x1560 canvas)
         let mut render_caps = printer.description.capabilities.clone();
         if matches!(
@@ -140,13 +147,20 @@ impl Backend for MijiaBackend {
         if jpegs.is_empty() {
             return Ok(());
         }
+        progress.report_stage(20, "connecting");
 
         let _guard = self.bluetooth.lock_device(mac).await;
         let mut client = self.connect_and_handshake(mac).await?;
+        progress.report_stage(25, "transferring");
 
         let copies = job.settings.copies.max(1);
+        let total_pages = usize::from(copies) * jpegs.len();
+        let mut page_cursor = 0usize;
         for copy in 0..copies {
             for (page_idx, jpeg) in jpegs.iter().enumerate() {
+                let page_start = 25 + (page_cursor * 73) / total_pages;
+                let page_end = 25 + ((page_cursor + 1) * 73) / total_pages;
+                let transfer_end = page_start + ((page_end - page_start) * 45) / 100;
                 info!(
                     %mac,
                     copy = copy + 1,
@@ -157,8 +171,35 @@ impl Backend for MijiaBackend {
                     "Submitting Mijia photo print job"
                 );
                 let device_job_id = client.start_photo_job(jpeg.len()).await?;
-                client.send_jpeg(device_job_id, jpeg, &cancel).await?;
-                let final_state = client.wait_for_job(device_job_id, &cancel).await?;
+                progress.report_stage(page_start as u8, "transferring");
+                client
+                    .send_jpeg(device_job_id, jpeg, &cancel, |sent, total| {
+                        let span = transfer_end.saturating_sub(page_start);
+                        let pct = page_start + (sent * span) / total.max(1);
+                        progress.report_stage(pct as u8, "transferring");
+                    })
+                    .await?;
+                progress.report_stage(transfer_end as u8, "waiting");
+                let mut print_pct = transfer_end;
+                let final_state = client
+                    .wait_for_job(device_job_id, &cancel, |state| {
+                        let cap = page_end.saturating_sub(2).max(transfer_end);
+                        let stage = match state {
+                            "downloading" => "transferring",
+                            "printing" => {
+                                print_pct = (print_pct + 2).min(cap);
+                                "printing"
+                            }
+                            _ => {
+                                print_pct = print_pct.max(transfer_end + 1).min(cap);
+                                "waiting"
+                            }
+                        };
+                        progress.report_stage(print_pct as u8, stage);
+                    })
+                    .await?;
+                progress.report_stage(page_end as u8, "printing");
+                page_cursor += 1;
                 info!(%mac, device_job_id, %final_state, "Mijia photo page completed");
             }
         }
@@ -365,7 +406,7 @@ fn telemetry_from(info: &PrinterDeviceInfo, mixed: &MixedStatus) -> DeviceTeleme
         firmware_version: Some(info.fw_ver.clone()),
         hardware_version: (!info.hw_ver.is_empty()).then(|| info.hw_ver.clone()),
         model_id: Some(info.model.clone()),
-        serial_number: Some(info.sn_all.clone()),
+        serial_number: (!info.sn_all.is_empty()).then(|| info.sn_all.clone()),
         battery_level: mixed.battery_level,
         details,
         updated_at: Some(SystemTime::now()),

@@ -130,12 +130,37 @@ pub struct Job {
     pub settings: PrintSettings,
     pub state: JobState,
     pub reason: &'static str,
+    pub error: Option<String>,
     pub created: Instant,
     pub processing: Option<Instant>,
     pub completed: Option<Instant>,
+    pub pages: Option<u32>,
     pub impressions: Option<u32>,
+    pub progress: Option<u8>,
+    pub stage: Option<String>,
     pub document_bytes: Option<u64>,
     pub document_format: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct JobProgress {
+    jobs: Jobs,
+    job_id: i32,
+}
+
+impl JobProgress {
+    pub(crate) fn new(jobs: Jobs, job_id: i32) -> Self {
+        Self { jobs, job_id }
+    }
+
+    pub fn report(&self, percent: u8) {
+        self.jobs.update_progress(self.job_id, percent.min(100));
+    }
+
+    pub fn report_stage(&self, percent: u8, stage: &str) {
+        self.jobs
+            .update_progress_stage(self.job_id, percent.min(100), stage);
+    }
 }
 
 pub(crate) struct Upload {

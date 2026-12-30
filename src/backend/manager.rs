@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::error;
 
 use super::{Backend, Discovery};
-use crate::job::{Document, Job};
+use crate::job::{Document, Job, JobProgress};
 use crate::printer::{Printer, PrinterRegistry};
 
 pub struct BackendManager {
@@ -145,14 +145,20 @@ impl Backend for BackendManager {
         "manager"
     }
 
-    async fn print(&self, printer: &Printer, job: &Job, document: &mut Document) -> io::Result<()> {
+    async fn print(
+        &self,
+        printer: &Printer,
+        job: &Job,
+        document: &mut Document,
+        progress: &JobProgress,
+    ) -> io::Result<()> {
         let Some(backend) = self.backend_for(printer) else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("No backend registered for {:?}", printer.backend),
             ));
         };
-        backend.print(printer, job, document).await
+        backend.print(printer, job, document, progress).await
     }
 
     fn identify_actions(&self, printer: &Printer) -> &'static [&'static str] {
@@ -212,6 +218,7 @@ mod tests {
             _printer: &Printer,
             _job: &Job,
             _document: &mut Document,
+            _progress: &JobProgress,
         ) -> io::Result<()> {
             Ok(())
         }

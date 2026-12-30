@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use crate::backend::Backend;
-use crate::job::{Document, Job, JobState, TEXT, text_pages};
+use crate::job::{Document, Job, JobProgress, JobState, TEXT, text_pages};
 use crate::printer::{Printer, PrinterRegistry, PrinterState, RegistrySnapshot};
 
 use super::{HELD_TIMEOUT, Jobs, PrinterActivity, State};
@@ -31,7 +31,8 @@ impl Jobs {
             let snapshot = snapshots.borrow_and_update().clone();
             for work in self.schedule(&snapshot) {
                 let backend = backend.clone();
-                workers.spawn(run_job(work, backend));
+                let jobs = self.clone();
+                workers.spawn(run_job(work, jobs, backend));
             }
             tokio::select! {
                 biased;
@@ -141,11 +142,14 @@ impl Jobs {
         {
             match outcome {
                 Ok(impressions) => {
+                    entry.job.pages = Some(impressions);
                     entry.job.impressions = Some(impressions);
+                    entry.job.error = None;
                     entry.transition(JobState::Completed, "job-completed-successfully");
                 }
                 Err(error) => {
                     warn!(job_id = job.id, %error, "Print job failed");
+                    entry.job.error = Some(error.to_string());
                     let reason = if error.kind() == io::ErrorKind::InvalidData {
                         "document-format-error"
                     } else {
@@ -165,7 +169,8 @@ pub(super) struct Work {
     pub(super) cancellation: CancellationToken,
 }
 
-async fn run_job(mut work: Work, backend: Arc<dyn Backend>) -> (Job, io::Result<u32>) {
+async fn run_job(mut work: Work, jobs: Jobs, backend: Arc<dyn Backend>) -> (Job, io::Result<u32>) {
+    let progress = JobProgress::new(jobs.clone(), work.job.id);
     let operation = async {
         let selected = if work.document.format == TEXT {
             let pages = text_pages(&mut work.document.file).await?;
@@ -189,11 +194,14 @@ async fn run_job(mut work: Work, backend: Arc<dyn Backend>) -> (Job, io::Result<
             )
             .await?
         };
+        let total_pages = selected.saturating_mul(u32::from(work.job.settings.copies));
+        jobs.update_pages(work.job.id, total_pages);
+        progress.report_stage(10, "preparing");
         work.document.file.rewind().await?;
         backend
-            .print(&work.printer, &work.job, &mut work.document)
+            .print(&work.printer, &work.job, &mut work.document, &progress)
             .await?;
-        Ok(selected.saturating_mul(u32::from(work.job.settings.copies)))
+        Ok(total_pages)
     };
     let result = tokio::select! {
         biased;

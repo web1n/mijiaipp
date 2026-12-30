@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use super::{Backend, DeviceKey, Discovery, DiscoveryEvent};
-use crate::job::{Document, Job, TEXT};
+use crate::job::{Document, Job, JobProgress, TEXT};
 use crate::printer::{
     ColorMode, InputTray, Margins, Media, PrintQuality, Printer, PrinterCapabilities,
     PrinterDescription, PrinterSite, PrinterState, PrinterStatus, Resolution, Sides,
@@ -55,9 +55,18 @@ impl Backend for VirtualBackend {
         "virtual"
     }
 
-    async fn print(&self, printer: &Printer, job: &Job, document: &mut Document) -> io::Result<()> {
+    async fn print(
+        &self,
+        printer: &Printer,
+        job: &Job,
+        document: &mut Document,
+        progress: &JobProgress,
+    ) -> io::Result<()> {
         tracing::debug!(printer_id = %printer.id, job_id = job.id, bytes = document.bytes, "Simulating printing");
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        for (step, stage) in [(30u8, "transferring"), (60, "printing"), (90, "printing")] {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            progress.report_stage(step, stage);
+        }
         Ok(())
     }
 

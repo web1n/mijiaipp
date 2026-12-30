@@ -174,6 +174,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> MijiaClient<S> {
         job_id: i32,
         jpeg: &[u8],
         cancel: &CancellationToken,
+        mut on_progress: impl FnMut(usize, usize),
     ) -> io::Result<()> {
         let packet_count = jpeg.len().div_ceil(FILE_CHUNK_SIZE);
         if packet_count == 0 || packet_count > MAX_PACKET_COUNT {
@@ -224,6 +225,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> MijiaClient<S> {
                 self.stream.write_all(&batch).await?;
                 self.stream.flush().await?;
                 batch.clear();
+                on_progress(packet_index + 1, packet_count);
             }
         }
         Ok(())
@@ -233,6 +235,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> MijiaClient<S> {
         &mut self,
         job_id: i32,
         cancel: &CancellationToken,
+        mut on_state: impl FnMut(&str),
     ) -> io::Result<String> {
         let deadline = Instant::now() + JOB_TIMEOUT;
         let mut last_state = String::new();
@@ -251,6 +254,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> MijiaClient<S> {
                     info!(job_id, state = %state, "Mijia printer job state updated");
                     last_state = state.clone();
                 }
+                on_state(&state);
                 if let Some(terminal) = classify_job_state(&state)? {
                     return Ok(terminal.to_owned());
                 }

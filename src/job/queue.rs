@@ -135,10 +135,14 @@ impl Jobs {
             } else {
                 "job-data-insufficient"
             },
+            error: None,
             created: now,
             processing: None,
             completed: None,
+            pages: None,
             impressions: None,
+            progress: None,
+            stage: None,
             document_bytes: document.as_ref().map(|document| document.bytes),
             document_format: document
                 .as_ref()
@@ -236,6 +240,18 @@ impl Jobs {
         Ok(self.0.state.lock().unwrap().entry(printer, id)?.job.clone())
     }
 
+    pub fn snapshot(&self) -> Vec<Job> {
+        self.0
+            .state
+            .lock()
+            .unwrap()
+            .entries
+            .values()
+            .rev()
+            .map(|entry| entry.job.clone())
+            .collect()
+    }
+
     pub(crate) fn list(&self, printer: Uuid) -> Vec<Job> {
         self.0
             .state
@@ -267,6 +283,29 @@ impl Jobs {
             _ => (printer.status.state, printer.state_changed_at),
         };
         (effective, changed_at, queued)
+    }
+
+    pub(crate) fn update_pages(&self, id: i32, pages: u32) {
+        if let Some(entry) = self.0.state.lock().unwrap().entries.get_mut(&id) {
+            entry.job.pages = Some(pages);
+        }
+    }
+
+    pub(crate) fn update_progress(&self, id: i32, percent: u8) {
+        if let Some(entry) = self.0.state.lock().unwrap().entries.get_mut(&id)
+            && entry.job.state == JobState::Processing
+        {
+            entry.job.progress = Some(percent.min(100));
+        }
+    }
+
+    pub(crate) fn update_progress_stage(&self, id: i32, percent: u8, stage: &str) {
+        if let Some(entry) = self.0.state.lock().unwrap().entries.get_mut(&id)
+            && entry.job.state == JobState::Processing
+        {
+            entry.job.progress = Some(percent.min(100));
+            entry.job.stage = Some(stage.to_owned());
+        }
     }
 
     pub(crate) fn cancel(
@@ -340,8 +379,14 @@ impl Entry {
         self.job.reason = reason;
         if state == JobState::Processing {
             self.job.processing = Some(self.updated);
+            self.job.progress = Some(0);
+            self.job.stage = Some("preparing".into());
         } else if state.terminal() {
             self.job.completed = Some(self.updated);
+            self.job.stage = None;
+            if state == JobState::Completed {
+                self.job.progress = Some(100);
+            }
             self.document = None;
             self.cancellation.cancel();
         }

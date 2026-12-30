@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::job::{Document, Job};
+use crate::job::{Document, Job, JobProgress};
 use crate::printer::{Printer, PrinterDescription, PrinterRegistry, PrinterStatus};
 
 pub use manager::BackendManager;
@@ -24,7 +24,13 @@ pub trait Backend: Send + Sync {
     fn name(&self) -> &'static str;
 
     // Publish initial devices and subsequent observations in order for each device
-    async fn print(&self, printer: &Printer, job: &Job, document: &mut Document) -> io::Result<()>;
+    async fn print(
+        &self,
+        printer: &Printer,
+        job: &Job,
+        document: &mut Document,
+        progress: &JobProgress,
+    ) -> io::Result<()>;
 
     fn identify_actions(&self, _printer: &Printer) -> &'static [&'static str] {
         &[]
