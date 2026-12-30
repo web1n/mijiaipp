@@ -160,15 +160,37 @@ async fn async_main() -> io::Result<()> {
                         let printer_id = device
                             .printer_id
                             .map_or_else(|| "-".into(), |id| id.to_string());
-                        writeln!(
-                            output,
-                            "{}\t{}\t{}\tonline={}\t{}",
-                            device.name,
-                            device.backend,
-                            address,
-                            device.online,
-                            printer_id
-                        )?;
+                        let mut extras = Vec::new();
+                        if let Some(telemetry) = &device.telemetry {
+                            if let Some(fw) = &telemetry.firmware_version {
+                                extras.push(format!("fw={fw}"));
+                            }
+                            if let Some(battery) = telemetry.battery_level {
+                                extras.push(format!("battery={battery}%"));
+                            }
+                        }
+                        if extras.is_empty() {
+                            writeln!(
+                                output,
+                                "{}\t{}\t{}\tonline={}\t{}",
+                                device.name,
+                                device.backend,
+                                address,
+                                device.online,
+                                printer_id
+                            )?;
+                        } else {
+                            writeln!(
+                                output,
+                                "{}\t{}\t{}\tonline={}\t{}\t{}",
+                                device.name,
+                                device.backend,
+                                address,
+                                device.online,
+                                printer_id,
+                                extras.join("\t")
+                            )?;
+                        }
                     }
                 } else {
                     for printer in snapshot.printers.values() {

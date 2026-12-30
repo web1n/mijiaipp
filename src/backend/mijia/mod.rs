@@ -6,18 +6,20 @@ mod render;
 use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU16;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use super::{Backend, DeviceKey, Discovery, DiscoveryEvent};
 use crate::job::{Document, Job};
 use crate::printer::{
-    ColorMode, InputTray, Margins, Media, PrintQuality, Printer, PrinterCapabilities,
-    PrinterDescription, PrinterSite, PrinterState, PrinterStatus, Resolution, Sides, StopReason,
+    ColorMode, DeviceTelemetry, InputTray, Margins, Media, PrintQuality, Printer,
+    PrinterCapabilities, PrinterDescription, PrinterSite, PrinterState, PrinterStatus, Resolution,
+    Sides, StopReason,
 };
 use crate::transport::bluetooth::{BluetoothHub, MacAddress, PairedDevice, SPP_UUID};
 
@@ -30,6 +32,7 @@ const PAIRED_POLL_INTERVAL: Duration = Duration::from_secs(12);
 pub struct MijiaBackend {
     bluetooth: Arc<BluetoothHub>,
     site: PrinterSite,
+    status_tx: StdMutex<Option<mpsc::UnboundedSender<(MacAddress, PrinterStatus)>>>,
 }
 
 impl MijiaBackend {
@@ -37,6 +40,7 @@ impl MijiaBackend {
         Self {
             bluetooth,
             site: PrinterSite::default(),
+            status_tx: StdMutex::new(None),
         }
     }
 
@@ -158,6 +162,26 @@ impl Backend for MijiaBackend {
                 info!(%mac, device_job_id, %final_state, "Mijia photo page completed");
             }
         }
+
+        let status_tx = self.status_tx.lock().unwrap().clone();
+        if let Some(tx) = status_tx {
+            // Keep the link open briefly without delaying job completion
+            tokio::spawn(async move {
+                let _guard = _guard;
+                let refreshed = tokio::time::timeout(Duration::from_secs(2), async {
+                    let info = client.device_info().await?;
+                    let mixed = client.mixed_status().await?;
+                    Ok::<_, io::Error>(map_mixed_status(
+                        &mixed,
+                        Some(telemetry_from(&info, &mixed)),
+                    ))
+                })
+                .await;
+                if let Ok(Ok(status)) = refreshed {
+                    let _ = tx.send((mac, status));
+                }
+            });
+        }
         Ok(())
     }
 
@@ -166,6 +190,8 @@ impl Backend for MijiaBackend {
         mut discovery: Discovery,
         shutdown: CancellationToken,
     ) -> io::Result<()> {
+        let (status_tx, mut status_rx) = mpsc::unbounded_channel();
+        *self.status_tx.lock().unwrap() = Some(status_tx);
 
         let mut state = DiscoveryState::default();
 
@@ -184,6 +210,14 @@ impl Backend for MijiaBackend {
                 _ = paired_tick.tick() => {
                     state.refresh_paired(&self.bluetooth).await;
                     state.reconcile(self, &mut discovery, false).await;
+                }
+                Some((mac, status)) = status_rx.recv() => {
+                    if state.tracked.get(&mac).is_some_and(|entry| entry.online) {
+                        discovery.publish(DiscoveryEvent::Status {
+                            key: DeviceKey::Named(mac.to_key()),
+                            status,
+                        });
+                    }
                 }
                 refreshed = discovery.wait_refresh() => {
                     if !refreshed {
@@ -296,7 +330,7 @@ impl DiscoveryState {
                         discovery.publish(DiscoveryEvent::Upsert {
                             key,
                             description: Box::new(backend.description_for(name)),
-                            status: map_mixed_status(&mixed),
+                            status: map_mixed_status(&mixed, Some(telemetry_from(&info, &mixed))),
                         });
                     }
                     Ok((info, _)) => {
@@ -319,7 +353,26 @@ impl DiscoveryState {
     }
 }
 
-fn map_mixed_status(mixed: &MixedStatus) -> PrinterStatus {
+fn telemetry_from(info: &PrinterDeviceInfo, mixed: &MixedStatus) -> DeviceTelemetry {
+    let mut details = BTreeMap::new();
+    if !info.sku.is_empty() {
+        details.insert("sku".into(), info.sku.clone());
+    }
+    if !mixed.category.is_empty() {
+        details.insert("category".into(), mixed.category.clone());
+    }
+    DeviceTelemetry {
+        firmware_version: Some(info.fw_ver.clone()),
+        hardware_version: (!info.hw_ver.is_empty()).then(|| info.hw_ver.clone()),
+        model_id: Some(info.model.clone()),
+        serial_number: Some(info.sn_all.clone()),
+        battery_level: mixed.battery_level,
+        details,
+        updated_at: Some(SystemTime::now()),
+    }
+}
+
+fn map_mixed_status(mixed: &MixedStatus, telemetry: Option<DeviceTelemetry>) -> PrinterStatus {
     // Only report the physical 2x3 sheet as loaded so AirPrint defaults to 2x3 while Android falls back to media-supported
     let media_ready = vec!["photo-2x3".into()];
     if mixed.error != 0 {
@@ -327,12 +380,14 @@ fn map_mixed_status(mixed: &MixedStatus) -> PrinterStatus {
             state: PrinterState::Stopped(StopReason::DeviceError),
             accepting_jobs: false,
             ready_media: media_ready,
+            telemetry,
         };
     }
     PrinterStatus {
         state: PrinterState::Idle,
         accepting_jobs: true,
         ready_media: media_ready,
+        telemetry,
     }
 }
 

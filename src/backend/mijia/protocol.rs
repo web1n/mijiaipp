@@ -27,6 +27,8 @@ const MAX_PACKET_COUNT: usize = 0xffff;
 pub(crate) struct PrinterDeviceInfo {
     pub model: String,
     pub fw_ver: String,
+    #[serde(default)]
+    pub hw_ver: String,
     pub sku: String,
     pub sn_all: String,
 }

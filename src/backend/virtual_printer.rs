@@ -119,6 +119,7 @@ impl Backend for VirtualBackend {
             state: PrinterState::Idle,
             accepting_jobs: true,
             ready_media: media.iter().map(|medium| medium.key.clone()).collect(),
+            telemetry: None,
         };
         let capabilities = PrinterCapabilities {
             media,

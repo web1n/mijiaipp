@@ -1,9 +1,10 @@
 mod identity;
 mod registry;
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::ops::RangeInclusive;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use uuid::Uuid;
 
@@ -11,6 +12,17 @@ use crate::backend::DeviceKey;
 
 pub use identity::load_or_create_namespace;
 pub use registry::{PrinterRegistry, RegistrySnapshot};
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DeviceTelemetry {
+    pub firmware_version: Option<String>,
+    pub hardware_version: Option<String>,
+    pub model_id: Option<String>,
+    pub serial_number: Option<String>,
+    pub battery_level: Option<u8>,
+    pub details: BTreeMap<String, String>,
+    pub updated_at: Option<SystemTime>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObservedDevice {
@@ -20,6 +32,7 @@ pub struct ObservedDevice {
     pub address: Option<String>,
     pub online: bool,
     pub printer_id: Option<Uuid>,
+    pub telemetry: Option<DeviceTelemetry>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -138,6 +151,7 @@ pub struct PrinterStatus {
     pub state: PrinterState,
     pub accepting_jobs: bool,
     pub ready_media: Vec<String>,
+    pub telemetry: Option<DeviceTelemetry>,
 }
 
 impl PrinterStatus {
@@ -150,6 +164,7 @@ impl PrinterStatus {
             state: PrinterState::Stopped(StopReason::Offline),
             accepting_jobs: false,
             ready_media: Vec::new(),
+            telemetry: None,
         }
     }
 }

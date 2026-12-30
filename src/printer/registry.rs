@@ -101,6 +101,14 @@ impl PrinterRegistry {
                     let device_id = (backend, key.clone());
                     let existing_printer = snapshot.printers.contains_key(&id);
                     let printer_id = existing_printer.then_some(id);
+                    let telemetry = if online {
+                        snapshot
+                            .devices
+                            .get(&device_id)
+                            .and_then(|device| device.telemetry.clone())
+                    } else {
+                        None
+                    };
                     let observed = ObservedDevice {
                         backend,
                         device_key: key,
@@ -108,6 +116,7 @@ impl PrinterRegistry {
                         address,
                         online,
                         printer_id,
+                        telemetry,
                     };
                     if snapshot.devices.get(&device_id) == Some(&observed) {
                         return false;
@@ -133,9 +142,13 @@ impl PrinterRegistry {
                 DiscoveryEvent::Upsert {
                     key,
                     description,
-                    status,
+                    mut status,
                 } => {
                     let device_id = (backend, key.clone());
+                    let online = status.state != PrinterState::Stopped(StopReason::Offline);
+                    if !online {
+                        status.telemetry = None;
+                    }
                     let previous = snapshot.printers.get(&id);
                     let configured_at = previous
                         .filter(|printer| printer.description == *description)
@@ -147,7 +160,6 @@ impl PrinterRegistry {
                         DeviceKey::Primary => backend.into(),
                         DeviceKey::Named(_) => format!("{backend}/{id}"),
                     };
-                    let online = status.state != PrinterState::Stopped(StopReason::Offline);
                     let existing_address = snapshot
                         .devices
                         .get(&device_id)
@@ -159,6 +171,7 @@ impl PrinterRegistry {
                         address: existing_address,
                         online,
                         printer_id: Some(id),
+                        telemetry: status.telemetry.clone(),
                     };
                     let state_desc = status.state;
                     let accepting_jobs = status.accepting_jobs;
@@ -186,16 +199,20 @@ impl PrinterRegistry {
                         "Printer updated name={printer_name:?} state={state_desc:?} accepting_jobs={accepting_jobs}"
                     ));
                 }
-                DiscoveryEvent::Status { key, status } => {
+                DiscoveryEvent::Status { key, mut status } => {
                     let Some(printer) = snapshot.printers.get(&id) else {
                         return false;
                     };
+                    let online = status.state != PrinterState::Stopped(StopReason::Offline);
+                    if !online {
+                        status.telemetry = None;
+                    }
                     if printer.status == status {
                         return false;
                     }
-                    let online = status.state != PrinterState::Stopped(StopReason::Offline);
                     let state_desc = status.state;
                     let accepting_jobs = status.accepting_jobs;
+                    let telemetry = status.telemetry.clone();
                     let snapshot = Arc::make_mut(snapshot);
                     snapshot
                         .printers
@@ -204,6 +221,7 @@ impl PrinterRegistry {
                         .update_status(status);
                     if let Some(device) = snapshot.devices.get_mut(&(backend, key)) {
                         device.online = online;
+                        device.telemetry = telemetry;
                     }
                     change_summary = Some(format!(
                         "Printer status changed state={state_desc:?} accepting_jobs={accepting_jobs}"
@@ -218,6 +236,7 @@ impl PrinterRegistry {
                     snapshot.printers.remove(&id);
                     if let Some(device) = snapshot.devices.get_mut(&device_id) {
                         device.printer_id = None;
+                        device.telemetry = None;
                         if device.address.is_none() {
                             snapshot.devices.remove(&device_id);
                         }
@@ -260,6 +279,7 @@ impl PrinterRegistry {
             for device in snapshot.devices.values_mut() {
                 if device.backend == backend {
                     device.online = false;
+                    device.telemetry = None;
                 }
             }
             snapshot.revision += 1;
@@ -299,6 +319,7 @@ mod tests {
                 state: PrinterState::Idle,
                 accepting_jobs: true,
                 ready_media: Vec::new(),
+                telemetry: None,
             },
         }
     }
@@ -420,5 +441,55 @@ mod tests {
         registry.apply("mijia", DiscoveryEvent::DeviceGone { key });
         assert!(snapshots.borrow().printers.is_empty());
         assert!(registry.devices().is_empty());
+    }
+
+    #[test]
+    fn stores_live_telemetry_and_clears_it_when_offline() {
+        use crate::printer::DeviceTelemetry;
+
+        let registry = PrinterRegistry::new(Uuid::new_v4());
+        let snapshots = registry.subscribe();
+        let key = DeviceKey::Named("f0:13:c1:7c:7f:47".into());
+        let telemetry = DeviceTelemetry {
+            firmware_version: Some("2.1.2_0041".into()),
+            battery_level: Some(85),
+            ..Default::default()
+        };
+
+        let mut event = device("Mijia Pocket Printer Pro", key.clone());
+        if let DiscoveryEvent::Upsert { status, .. } = &mut event {
+            status.telemetry = Some(telemetry.clone());
+        }
+        registry.apply("mijia", event);
+
+        let snapshot = snapshots.borrow().clone();
+        let printer = snapshot.printers.values().next().unwrap();
+        assert_eq!(printer.status.telemetry.as_ref(), Some(&telemetry));
+        assert_eq!(registry.devices()[0].telemetry.as_ref(), Some(&telemetry));
+
+        // Online BLE observation preserves existing telemetry
+        registry.apply(
+            "mijia",
+            DiscoveryEvent::Observed {
+                key: key.clone(),
+                name: "Mijia Pocket Printer Pro".into(),
+                address: Some("F0:13:C1:7C:7F:47".into()),
+                online: true,
+            },
+        );
+        assert_eq!(registry.devices()[0].telemetry.as_ref(), Some(&telemetry));
+
+        // Going offline clears telemetry from both printer and observed device
+        registry.apply(
+            "mijia",
+            DiscoveryEvent::Status {
+                key,
+                status: PrinterStatus::offline(),
+            },
+        );
+        let snapshot = snapshots.borrow().clone();
+        let printer = snapshot.printers.values().next().unwrap();
+        assert!(printer.status.telemetry.is_none());
+        assert!(registry.devices()[0].telemetry.is_none());
     }
 }

@@ -57,6 +57,7 @@ async fn updates_txt_and_withdraws_removed_queue() {
                     state: PrinterState::Idle,
                     accepting_jobs: false,
                     ready_media: Vec::new(),
+                    telemetry: None,
                 },
             },
         );
