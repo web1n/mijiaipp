@@ -1,9 +1,7 @@
-use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io;
-use std::pin::Pin;
 use std::sync::{Mutex as StdMutex, mpsc as std_mpsc};
-use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -13,15 +11,15 @@ use objc2_io_bluetooth::{
     BluetoothRFCOMMChannelID, IOBluetoothDevice, IOBluetoothRFCOMMChannel,
     IOBluetoothRFCOMMChannelDelegate, IOBluetoothSDPServiceRecord, IOBluetoothSDPUUID,
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{mpsc, oneshot};
 use tracing::debug;
 
 use super::device::find_paired_device;
-use super::{Command, MacAddress, sdp};
+use super::{MacAddress, sdp};
 
 struct DelegateIvars {
     tx: StdMutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
+    opened: StdMutex<Option<std_mpsc::Sender<i32>>>,
 }
 
 define_class!(
@@ -33,6 +31,38 @@ define_class!(
     unsafe impl NSObjectProtocol for RfcommDelegate {}
 
     unsafe impl IOBluetoothRFCOMMChannelDelegate for RfcommDelegate {
+        #[unsafe(method(rfcommChannelOpenComplete:status:))]
+        unsafe fn rfcomm_channel_open_complete(
+            &self,
+            _channel: Option<&IOBluetoothRFCOMMChannel>,
+            status: i32,
+        ) {
+            if let Some(tx) = self.ivars().opened.lock().unwrap().take() {
+                let _ = tx.send(status);
+            }
+        }
+
+        #[unsafe(method(rfcommChannelWriteComplete:refcon:status:))]
+        unsafe fn rfcomm_channel_write_complete(
+            &self,
+            channel: Option<&IOBluetoothRFCOMMChannel>,
+            context: *mut c_void,
+            status: i32,
+        ) {
+            if context.is_null() {
+                return;
+            }
+            // Each successful writeAsync call transfers the pending buffer to its callback
+            let write = unsafe { Box::from_raw(context.cast::<PendingWrite>()) };
+            if let Some(channel) = channel.filter(|_| status == 0) {
+                write.submit(channel);
+            } else {
+                let _ = write.reply.send(Err(io::Error::other(format!(
+                    "IOBluetooth RFCOMM write failed (0x{status:08x})"
+                ))));
+            }
+        }
+
         #[unsafe(method(rfcommChannelData:data:length:))]
         unsafe fn rfcomm_channel_data(
             &self,
@@ -60,16 +90,20 @@ define_class!(
 );
 
 impl RfcommDelegate {
-    fn new(tx: mpsc::UnboundedSender<Vec<u8>>) -> Retained<Self> {
+    fn new(
+        tx: mpsc::UnboundedSender<Vec<u8>>,
+        opened: Option<std_mpsc::Sender<i32>>,
+    ) -> Retained<Self> {
         let this = Self::alloc().set_ivars(DelegateIvars {
             tx: StdMutex::new(Some(tx)),
+            opened: StdMutex::new(opened),
         });
         unsafe { msg_send![super(this), init] }
     }
 }
 
 pub(super) struct ActiveChannel {
-    pub(super) device: Retained<IOBluetoothDevice>,
+    _device: Retained<IOBluetoothDevice>,
     pub(super) channel: Retained<IOBluetoothRFCOMMChannel>,
     _delegate: Retained<RfcommDelegate>,
 }
@@ -82,61 +116,96 @@ pub(super) fn start_spp_query(mac: MacAddress) -> io::Result<sdp::Query> {
         )
     })?;
 
-    if !unsafe { device.isConnected() } {
-        let conn_status = unsafe { device.openConnection() };
-        if conn_status != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionRefused,
-                format!("IOBluetooth openConnection failed with 0x{conn_status:08x}"),
-            ));
-        }
-    }
-
+    // SDP establishes the baseband link asynchronously when needed
     sdp::Query::start(device)
 }
 
-pub(super) fn open_spp_channel(
+pub(super) struct OpeningChannel {
+    active: Option<ActiveChannel>,
+    input: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
+    opened: std_mpsc::Receiver<i32>,
+    deadline: Instant,
+}
+
+impl OpeningChannel {
+    pub(super) fn start(
+        mac: MacAddress,
+        uuid16: u16,
+        device: Retained<IOBluetoothDevice>,
+    ) -> io::Result<Self> {
+        let channel_id = spp_channel_id(&device, mac, uuid16)?;
+        let (tx, input) = mpsc::unbounded_channel();
+        let (ready, opened) = std_mpsc::channel();
+        let delegate = RfcommDelegate::new(tx, Some(ready));
+        let mut channel_out = None;
+        let status = unsafe {
+            device.openRFCOMMChannelAsync_withChannelID_delegate(
+                Some(&mut channel_out),
+                channel_id,
+                Some(delegate.as_ref()),
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::other(format!(
+                "IOBluetooth could not open RFCOMM channel (0x{status:08x})"
+            )));
+        }
+        let channel = channel_out
+            .ok_or_else(|| io::Error::other("IOBluetooth returned no RFCOMM channel"))?;
+        Ok(Self {
+            active: Some(ActiveChannel {
+                _device: device,
+                channel,
+                _delegate: delegate,
+            }),
+            input: Some(input),
+            opened,
+            deadline: Instant::now() + Duration::from_secs(10),
+        })
+    }
+
+    pub(super) fn poll(
+        &mut self,
+    ) -> Option<io::Result<(ActiveChannel, mpsc::UnboundedReceiver<Vec<u8>>)>> {
+        match self.opened.try_recv() {
+            Ok(0) => Some(Ok((
+                self.active.take().unwrap(),
+                self.input.take().unwrap(),
+            ))),
+            Ok(status) => Some(Err(io::Error::other(format!(
+                "IOBluetooth RFCOMM open failed (0x{status:08x})"
+            )))),
+            Err(std_mpsc::TryRecvError::Empty) if Instant::now() < self.deadline => None,
+            Err(_) => Some(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "IOBluetooth RFCOMM open timed out",
+            ))),
+        }
+    }
+}
+
+impl Drop for OpeningChannel {
+    fn drop(&mut self) {
+        if let Some(active) = self.active.take() {
+            unsafe {
+                let _ = active.channel.setDelegate(None);
+                let _ = active.channel.closeChannel();
+            }
+        }
+    }
+}
+
+fn spp_channel_id(
+    device: &IOBluetoothDevice,
     mac: MacAddress,
     uuid16: u16,
-    device: Retained<IOBluetoothDevice>,
-) -> io::Result<(ActiveChannel, mpsc::UnboundedReceiver<Vec<u8>>)> {
-    let channel_id = resolve_rfcomm_channel(&device, uuid16).ok_or_else(|| {
+) -> io::Result<BluetoothRFCOMMChannelID> {
+    resolve_rfcomm_channel(device, uuid16).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             format!("Bluetooth device {mac} has no RFCOMM service for UUID 0x{uuid16:04x}"),
         )
-    })?;
-    debug!(%mac, channel_id, "Opening macOS RFCOMM channel");
-
-    let (tx, rx) = mpsc::unbounded_channel();
-    let delegate = RfcommDelegate::new(tx);
-    let mut channel_out: Option<Retained<IOBluetoothRFCOMMChannel>> = None;
-    let delegate_obj: &AnyObject = delegate.as_ref();
-    let status = unsafe {
-        device.openRFCOMMChannelSync_withChannelID_delegate(
-            Some(&mut channel_out),
-            channel_id,
-            Some(delegate_obj),
-        )
-    };
-    if status != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::ConnectionRefused,
-            format!("IOBluetooth openRFCOMMChannelSync failed with 0x{status:08x}"),
-        ));
-    }
-    let channel =
-        channel_out.ok_or_else(|| io::Error::other("IOBluetooth returned no RFCOMM channel"))?;
-    let mtu = unsafe { channel.getMTU() };
-    debug!(%mac, channel_id, mtu, "Opened macOS RFCOMM channel");
-    Ok((
-        ActiveChannel {
-            device,
-            channel,
-            _delegate: delegate,
-        },
-        rx,
-    ))
+    })
 }
 
 fn resolve_rfcomm_channel(
@@ -195,133 +264,45 @@ fn resolve_rfcomm_channel(
     None
 }
 
-pub(super) fn write_channel_sync(
-    channel: &IOBluetoothRFCOMMChannel,
-    data: &mut [u8],
-) -> io::Result<()> {
-    let negotiated = usize::from(unsafe { channel.getMTU() });
-    let mtu = if negotiated == 0 { 127 } else { negotiated };
-    for chunk in data.chunks_mut(mtu) {
-        let ptr = chunk.as_mut_ptr().cast::<c_void>();
-        let status = unsafe { channel.writeSync_length(ptr, chunk.len() as u16) };
+struct PendingWrite {
+    data: Vec<u8>,
+    offset: usize,
+    reply: oneshot::Sender<io::Result<()>>,
+}
+
+impl PendingWrite {
+    fn submit(mut self: Box<Self>, channel: &IOBluetoothRFCOMMChannel) {
+        if self.reply.is_closed() {
+            return;
+        }
+        if self.offset == self.data.len() {
+            let _ = self.reply.send(Ok(()));
+            return;
+        }
+        let mtu = usize::from(unsafe { channel.getMTU() });
+        let length = (self.data.len() - self.offset).min(if mtu == 0 { 127 } else { mtu });
+        let data = self.data[self.offset..].as_mut_ptr().cast::<c_void>();
+        self.offset += length;
+        let context = Box::into_raw(self).cast::<c_void>();
+        let status = unsafe { channel.writeAsync_length_refcon(data, length as u16, context) };
         if status != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                format!("IOBluetooth writeSync failed with 0x{status:08x}"),
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub(super) struct MacOsSppStream {
-    pub(super) handle: u64,
-    pub(super) cmd_tx: std_mpsc::Sender<Command>,
-    pub(super) rx: mpsc::UnboundedReceiver<Vec<u8>>,
-    pub(super) read_buf: VecDeque<u8>,
-    pub(super) pending_write: Option<(usize, oneshot::Receiver<io::Result<()>>)>,
-    pub(super) closed: bool,
-}
-
-impl Drop for MacOsSppStream {
-    fn drop(&mut self) {
-        if !self.closed {
-            self.closed = true;
-            let _ = self.cmd_tx.send(Command::Close {
-                handle: self.handle,
-            });
+            let write = unsafe { Box::from_raw(context.cast::<Self>()) };
+            let _ = write.reply.send(Err(io::Error::other(format!(
+                "IOBluetooth could not write RFCOMM data (0x{status:08x})"
+            ))));
         }
     }
 }
 
-impl AsyncRead for MacOsSppStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        if self.read_buf.is_empty() {
-            match self.rx.poll_recv(cx) {
-                Poll::Ready(Some(chunk)) => {
-                    self.read_buf.extend(chunk);
-                }
-                Poll::Ready(None) => return Poll::Ready(Ok(())),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-        let max_copy = buf.remaining().min(self.read_buf.len());
-        let mut temp = vec![0u8; max_copy];
-        for slot in &mut temp {
-            *slot = self.read_buf.pop_front().unwrap();
-        }
-        buf.put_slice(&temp);
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl AsyncWrite for MacOsSppStream {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        if self.closed {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "RFCOMM channel is closed",
-            )));
-        }
-        if self.pending_write.is_none() {
-            let (reply_tx, reply_rx) = oneshot::channel();
-            if self
-                .cmd_tx
-                .send(Command::Write {
-                    handle: self.handle,
-                    data: buf.to_vec(),
-                    reply: reply_tx,
-                })
-                .is_err()
-            {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "IOBluetooth worker stopped",
-                )));
-            }
-            self.pending_write = Some((buf.len(), reply_rx));
-        }
-        let (written, rx) = self.pending_write.as_mut().unwrap();
-        match Pin::new(rx).poll(cx) {
-            Poll::Ready(Ok(Ok(()))) => {
-                let len = *written;
-                self.pending_write = None;
-                Poll::Ready(Ok(len))
-            }
-            Poll::Ready(Ok(Err(err))) => {
-                self.pending_write = None;
-                Poll::Ready(Err(err))
-            }
-            Poll::Ready(Err(_)) => {
-                self.pending_write = None;
-                Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "IOBluetooth worker dropped write reply",
-                )))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if !self.closed {
-            self.closed = true;
-            let _ = self.cmd_tx.send(Command::Close {
-                handle: self.handle,
-            });
-        }
-        Poll::Ready(Ok(()))
-    }
+pub(super) fn write_channel(
+    channel: &IOBluetoothRFCOMMChannel,
+    data: Vec<u8>,
+    reply: oneshot::Sender<io::Result<()>>,
+) {
+    Box::new(PendingWrite {
+        data,
+        offset: 0,
+        reply,
+    })
+    .submit(channel);
 }
