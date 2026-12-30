@@ -10,7 +10,7 @@ use hayro::{RenderCache, RenderSettings, render_into};
 use image::{DynamicImage, RgbaImage};
 use tokio_util::sync::CancellationToken;
 
-use crate::job::{Orientation, PrintSettings};
+use crate::job::{Orientation, PrintScaling, PrintSettings};
 
 use super::{check_canceled, invalid, output_color};
 
@@ -57,6 +57,7 @@ pub(super) fn render(
             (page_width.into(), page_height.into()),
             sheet,
             page_settings.orientation,
+            settings.scaling,
         )?;
         let mut context = RenderContext::new(width, height);
         render_into(
@@ -93,6 +94,7 @@ fn placement(
     (width, height): (f64, f64),
     sheet: (u32, u32),
     orientation: Option<Orientation>,
+    scaling: Option<PrintScaling>,
 ) -> io::Result<Affine> {
     if !(width.is_finite() && height.is_finite()) || width <= 0.0 || height <= 0.0 {
         return Err(invalid("Invalid PDF page geometry"));
@@ -110,7 +112,11 @@ fn placement(
     let rotation = Affine::rotate(angle);
     let bounds = rotation.transform_rect_bbox(Rect::new(0.0, 0.0, width, height));
     let sheet = (f64::from(sheet.0), f64::from(sheet.1));
-    let scale = (sheet.0 / bounds.width()).min(sheet.1 / bounds.height());
+    let scale = if scaling == Some(PrintScaling::Fill) {
+        (sheet.0 / bounds.width()).max(sheet.1 / bounds.height())
+    } else {
+        (sheet.0 / bounds.width()).min(sheet.1 / bounds.height())
+    };
     let offset = (
         (sheet.0 - bounds.width() * scale) / 2.0 - scale * bounds.x0,
         (sheet.1 - bounds.height() * scale) / 2.0 - scale * bounds.y0,
@@ -128,6 +134,7 @@ mod tests {
     fn renders_only_the_selected_pdf_page_with_white_margins() {
         let settings = PrintSettings {
             orientation: Some(Orientation::Portrait),
+            scaling: None,
             copies: 1,
             page_ranges: std::iter::once(2..=2).collect(),
             overrides: Vec::new(),
@@ -163,6 +170,7 @@ mod tests {
         let last = i32::MAX as u32;
         let settings = PrintSettings {
             orientation: None,
+            scaling: None,
             copies: 1,
             page_ranges: Vec::new(),
             overrides: vec![PageOverride {
@@ -211,6 +219,7 @@ mod tests {
     fn auto_rotates_landscape_pdf_onto_portrait_sheet_when_orientation_is_omitted() {
         let settings = PrintSettings {
             orientation: None,
+            scaling: None,
             copies: 1,
             page_ranges: std::iter::once(1..=1).collect(),
             overrides: Vec::new(),
@@ -232,6 +241,39 @@ mod tests {
                 // Rotated 200x100 landscape page fills the full 100x200 portrait sheet
                 assert_eq!(rgba.get_pixel(5, 5).0, [255, 0, 0, 255]);
                 assert_eq!(rgba.get_pixel(50, 195).0, [255, 0, 0, 255]);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn fill_scaling_covers_entire_pdf_sheet_without_white_margins() {
+        let settings = PrintSettings {
+            orientation: None,
+            scaling: Some(PrintScaling::Fill),
+            copies: 1,
+            page_ranges: std::iter::once(1..=1).collect(),
+            overrides: Vec::new(),
+            media: None,
+            resolution: None,
+            color: None,
+            quality: None,
+            output_bin: None,
+            sides: None,
+        };
+        let count = render(
+            pdf_fixture().as_slice(),
+            &settings,
+            |_| Ok((100, 100)),
+            &CancellationToken::new(),
+            |image| {
+                let rgba = image.into_rgba8();
+                assert_eq!(rgba.dimensions(), (100, 100));
+                // 200x100 red page scaled with fill covers corners without white bars
+                assert_eq!(rgba.get_pixel(0, 0).0, [255, 0, 0, 255]);
+                assert_eq!(rgba.get_pixel(99, 99).0, [255, 0, 0, 255]);
                 Ok(())
             },
         )

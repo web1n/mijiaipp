@@ -406,6 +406,7 @@ fn job_template_description(name: &str) -> bool {
         "printer-resolution-",
         "print-color-mode-",
         "print-quality-",
+        "print-scaling-",
         "output-bin-",
         "overrides-",
         "sides-",

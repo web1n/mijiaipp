@@ -51,6 +51,7 @@ async fn serializes_each_printer_and_preserves_cancellation_when_a_worker_exits(
                     page_ranges: Vec::new(),
                     overrides: Vec::new(),
                     orientation: None,
+                    scaling: None,
                     media: None,
                     resolution: None,
                     color: None,

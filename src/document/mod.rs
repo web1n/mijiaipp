@@ -9,7 +9,7 @@ use image::{DynamicImage, ImageDecoder, Limits, Rgb, RgbImage};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::job::{Document, Job, Orientation, PrintSettings};
+use crate::job::{Document, Job, Orientation, PrintScaling, PrintSettings};
 use crate::printer::{ColorMode, Media, PrinterCapabilities, Resolution};
 
 pub(crate) const AUTO: &str = "application/octet-stream";
@@ -121,7 +121,12 @@ fn render(
             let orientation = page
                 .orientation
                 .or_else(|| auto_orientation(source.width(), source.height(), sheet));
-            emit(place(orient(source, orientation), sheet, page.color))?;
+            emit(place(
+                orient(source, orientation),
+                sheet,
+                page.color,
+                settings.scaling,
+            ))?;
             Ok(1)
         }
         _ => Err(invalid("Unsupported document format")),
@@ -188,22 +193,41 @@ fn place(
     source: DynamicImage,
     (width, height): (u32, u32),
     color: Option<ColorMode>,
+    scaling: Option<PrintScaling>,
 ) -> DynamicImage {
-    let source = if source.width() == width && source.height() == height {
-        source.into_rgb8()
-    } else {
-        source
-            .resize(width, height, FilterType::Triangle)
-            .into_rgb8()
-    };
     let page = if source.width() == width && source.height() == height {
-        source
+        source.into_rgb8()
+    } else if scaling == Some(PrintScaling::Fill) {
+        let scale = (f64::from(width) / f64::from(source.width()))
+            .max(f64::from(height) / f64::from(source.height()));
+        let scaled_w = (f64::from(source.width()) * scale)
+            .round()
+            .max(f64::from(width)) as u32;
+        let scaled_h = (f64::from(source.height()) * scale)
+            .round()
+            .max(f64::from(height)) as u32;
+        let resized = imageops::resize(
+            &source.into_rgb8(),
+            scaled_w,
+            scaled_h,
+            FilterType::Triangle,
+        );
+        let left = (scaled_w - width) / 2;
+        let top = (scaled_h - height) / 2;
+        imageops::crop_imm(&resized, left, top, width, height).to_image()
     } else {
-        let mut sheet = RgbImage::from_pixel(width, height, Rgb([255; 3]));
-        let left = i64::from((width - source.width()) / 2);
-        let top = i64::from((height - source.height()) / 2);
-        imageops::replace(&mut sheet, &source, left, top);
-        sheet
+        let resized = source
+            .resize(width, height, FilterType::Triangle)
+            .into_rgb8();
+        if resized.width() == width && resized.height() == height {
+            resized
+        } else {
+            let mut sheet = RgbImage::from_pixel(width, height, Rgb([255; 3]));
+            let left = i64::from((width - resized.width()) / 2);
+            let top = i64::from((height - resized.height()) / 2);
+            imageops::replace(&mut sheet, &resized, left, top);
+            sheet
+        }
     };
     output_color(DynamicImage::ImageRgb8(page), color)
 }

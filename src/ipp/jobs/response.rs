@@ -111,6 +111,11 @@ pub(super) fn job_group(
             .attributes
             .push(number("print-quality", ENUM, quality as i32));
     }
+    if let Some(scaling) = job.settings.scaling {
+        group
+            .attributes
+            .push(text("print-scaling", KEYWORD, scaling.as_ipp()));
+    }
     if let Some(bin) = &job.settings.output_bin {
         group.attributes.push(text("output-bin", KEYWORD, bin));
     }
@@ -162,6 +167,7 @@ pub(super) fn job_group(
                     | "printer-resolution"
                     | "print-color-mode"
                     | "print-quality"
+                    | "print-scaling"
                     | "output-bin"
                     | "overrides"
                     | "sides"

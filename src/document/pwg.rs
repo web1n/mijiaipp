@@ -263,7 +263,7 @@ fn apply_raster_settings(
     let resolution = settings.resolution.unwrap_or(source_resolution);
     if media != source_media || resolution != source_resolution {
         let sheet = target_size(Some(media), Some(resolution), capabilities)?;
-        Ok(place(image, sheet, settings.color))
+        Ok(place(image, sheet, settings.color, settings.scaling))
     } else {
         Ok(output_color(image, settings.color))
     }

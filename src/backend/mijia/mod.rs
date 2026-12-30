@@ -125,6 +125,7 @@ impl Backend for MijiaBackend {
             %mac,
             format = %document.format,
             orientation = ?job.settings.orientation,
+            scaling = ?job.settings.scaling,
             "Rendering document pages for Mijia printer"
         );
         let pages = crate::document::render_pages(document, job, &render_caps, &cancel).await?;

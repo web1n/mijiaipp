@@ -80,6 +80,7 @@ pub(super) fn validate(
                     | "orientation-requested"
                     | "print-color-mode"
                     | "print-quality"
+                    | "print-scaling"
                     | "output-bin"
                     | "overrides"
                     | "sides"
@@ -196,6 +197,10 @@ fn template_supported(attr: &Attribute, capabilities: &PrinterCapabilities) -> b
             .qualities
             .iter()
             .any(|quality| value.as_number(wire::ENUM) == Some(*quality as i32)),
+        "print-scaling" => value
+            .as_str(KEYWORD)
+            .and_then(crate::job::PrintScaling::from_ipp)
+            .is_some(),
         "output-bin" => capabilities
             .output_bins
             .iter()

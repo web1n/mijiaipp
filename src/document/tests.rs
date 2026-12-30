@@ -41,6 +41,7 @@ fn renders_oriented_jpeg_to_selected_media_in_grayscale() {
         .unwrap();
     let settings = PrintSettings {
         orientation: None,
+        scaling: None,
         copies: 1,
         page_ranges: Vec::new(),
         overrides: vec![crate::job::PageOverride {
@@ -83,6 +84,7 @@ fn auto_rotates_landscape_jpeg_onto_portrait_sheet_when_orientation_is_omitted()
         .unwrap();
     let settings = PrintSettings {
         orientation: None,
+        scaling: None,
         copies: 1,
         page_ranges: Vec::new(),
         overrides: Vec::new(),
@@ -105,6 +107,46 @@ fn auto_rotates_landscape_jpeg_onto_portrait_sheet_when_orientation_is_omitted()
             // Rotated 60x40 fills the entire 200x300 sheet without top/bottom white bars
             assert!(rgb.get_pixel(100, 5).0[0] < 50);
             assert!(rgb.get_pixel(100, 295).0[0] < 50);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn fill_scaling_crops_wider_jpeg_without_white_bars() {
+    let mut jpeg = Vec::new();
+    JpegEncoder::new(&mut jpeg)
+        .encode_image(&RgbImage::from_pixel(160, 90, Rgb([10, 20, 30])))
+        .unwrap();
+    let settings = PrintSettings {
+        orientation: None,
+        scaling: Some(PrintScaling::Fill),
+        copies: 1,
+        page_ranges: Vec::new(),
+        overrides: Vec::new(),
+        media: None,
+        resolution: None,
+        color: Some(ColorMode::Color),
+        quality: None,
+        output_bin: None,
+        sides: None,
+    };
+    let count = render(
+        Cursor::new(jpeg),
+        JPEG,
+        &settings,
+        &sheet_capabilities(),
+        &CancellationToken::new(),
+        |page| {
+            let rgb = page.as_rgb8().unwrap();
+            assert_eq!(rgb.dimensions(), (200, 300));
+            // 16:9 image rotated and scaled with fill leaves no white margins on any edge
+            assert!(rgb.get_pixel(0, 150).0[0] < 50);
+            assert!(rgb.get_pixel(199, 150).0[0] < 50);
+            assert!(rgb.get_pixel(100, 0).0[0] < 50);
+            assert!(rgb.get_pixel(100, 299).0[0] < 50);
             Ok(())
         },
     )
@@ -136,6 +178,7 @@ fn pwg_raster_uses_job_media_resolution_and_color() {
     capabilities.resolutions.push(resolution);
     let settings = PrintSettings {
         orientation: None,
+        scaling: None,
         copies: 1,
         page_ranges: Vec::new(),
         overrides: Vec::new(),

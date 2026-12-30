@@ -45,6 +45,7 @@ pub struct JobOwner {
 #[derive(Clone, Debug)]
 pub struct PrintSettings {
     pub orientation: Option<Orientation>,
+    pub scaling: Option<PrintScaling>,
     pub copies: u16,
     pub page_ranges: Vec<RangeInclusive<u32>>,
     pub overrides: Vec<PageOverride>,
@@ -54,6 +55,39 @@ pub struct PrintSettings {
     pub quality: Option<PrintQuality>,
     pub output_bin: Option<String>,
     pub sides: Option<Sides>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrintScaling {
+    Auto,
+    AutoFit,
+    Fill,
+    Fit,
+}
+
+impl PrintScaling {
+    pub(crate) const SUPPORTED: [(&'static str, Self); 4] = [
+        ("auto", Self::Auto),
+        ("auto-fit", Self::AutoFit),
+        ("fill", Self::Fill),
+        ("fit", Self::Fit),
+    ];
+
+    pub(crate) fn from_ipp(keyword: &str) -> Option<Self> {
+        Self::SUPPORTED
+            .into_iter()
+            .find(|(name, _)| *name == keyword)
+            .map(|(_, scaling)| scaling)
+    }
+
+    pub(crate) fn as_ipp(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::AutoFit => "auto-fit",
+            Self::Fill => "fill",
+            Self::Fit => "fit",
+        }
+    }
 }
 
 impl PrintSettings {

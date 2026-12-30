@@ -1,5 +1,5 @@
 use super::super::media::{media_collection_matches, media_name};
-use crate::job::{JobOwner, Orientation, PrintSettings};
+use crate::job::{JobOwner, Orientation, PrintScaling, PrintSettings};
 use crate::printer::PrinterCapabilities;
 
 use super::super::attributes::{color_name, resolution_matches, sides_name};
@@ -126,6 +126,9 @@ pub(super) fn settings(
         orientation: value("orientation-requested")
             .and_then(|value| value.as_number(ENUM))
             .and_then(Orientation::from_ipp),
+        scaling: value("print-scaling")
+            .and_then(|value| value.as_str(KEYWORD))
+            .and_then(PrintScaling::from_ipp),
         page_ranges: attribute(template, "page-ranges")
             .and_then(|attr| page_ranges(attr).ok())
             .unwrap_or_default(),

@@ -15,7 +15,7 @@ use super::wire::{
     Attribute, CHARSET, DATE_TIME, ENUM, INTEGER, KEYWORD, LANGUAGE, MIME, NAME, NO_VALUE, RANGE,
     RESOLUTION, TEXT, UNKNOWN, URI, Value,
 };
-use crate::job::{Compression, Orientation};
+use crate::job::{Compression, Orientation, PrintScaling};
 
 pub(crate) fn printer_attributes(
     printer: &Printer,
@@ -158,6 +158,7 @@ pub(crate) fn printer_attributes(
                 "media-col",
                 "printer-resolution",
                 "print-color-mode",
+                "print-scaling",
                 "sides",
             ]
             .into_iter()
@@ -165,6 +166,16 @@ pub(crate) fn printer_attributes(
             .chain(supports_orientation.then_some("overrides"))
             .chain((!capabilities.qualities.is_empty()).then_some("print-quality"))
             .chain((!capabilities.output_bins.is_empty()).then_some("output-bin")),
+        ),
+        text(
+            "print-scaling-default",
+            KEYWORD,
+            PrintScaling::Auto.as_ipp(),
+        ),
+        strings(
+            "print-scaling-supported",
+            KEYWORD,
+            PrintScaling::SUPPORTED.map(|(keyword, _)| keyword),
         ),
     ];
     if let Some(default) = capabilities.output_bins.first() {
