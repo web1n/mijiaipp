@@ -6,8 +6,95 @@ use super::*;
 use crate::backend::{DeviceKey, DiscoveryEvent};
 use crate::printer::{
     ColorMode, PrinterCapabilities, PrinterDescription, PrinterState, PrinterStatus, Resolution,
-    Sides,
+    Sides, StopReason,
 };
+
+#[test]
+fn skips_offline_printers_from_dnssd_advertisement() {
+    let registry = PrinterRegistry::new(Uuid::new_v4());
+    let description = PrinterDescription {
+        name: "Pocket Printer".into(),
+        make_and_model: "Test Printer".into(),
+        site: Default::default(),
+        capabilities: PrinterCapabilities {
+            media: Vec::new(),
+            input_trays: Vec::new(),
+            resolutions: vec![Resolution {
+                x_dpi: NonZeroU16::MIN,
+                y_dpi: NonZeroU16::MIN,
+            }],
+            color_modes: vec![ColorMode::Monochrome],
+            qualities: Vec::new(),
+            output_bins: Vec::new(),
+            sides: vec![Sides::OneSided],
+            document_formats: vec![crate::document::URF.into()],
+            copies: NonZeroU16::MIN..=NonZeroU16::MIN,
+            pages_per_minute: None,
+            color_pages_per_minute: None,
+        },
+    };
+    registry.apply(
+        "test",
+        DiscoveryEvent::Upsert {
+            key: DeviceKey::Primary,
+            description: Box::new(description),
+            status: PrinterStatus::offline(),
+        },
+    );
+    let offline = registry
+        .subscribe()
+        .borrow()
+        .printers
+        .values()
+        .next()
+        .cloned()
+        .unwrap();
+    assert!(!is_advertisable(&offline));
+
+    registry.apply(
+        "test",
+        DiscoveryEvent::Status {
+            key: DeviceKey::Primary,
+            status: PrinterStatus {
+                state: PrinterState::Idle,
+                accepting_jobs: true,
+                ready_media: Vec::new(),
+                telemetry: None,
+            },
+        },
+    );
+    let online = registry
+        .subscribe()
+        .borrow()
+        .printers
+        .values()
+        .next()
+        .cloned()
+        .unwrap();
+    assert!(is_advertisable(&online));
+
+    registry.apply(
+        "test",
+        DiscoveryEvent::Status {
+            key: DeviceKey::Primary,
+            status: PrinterStatus {
+                state: PrinterState::Stopped(StopReason::MediaEmpty),
+                accepting_jobs: false,
+                ready_media: Vec::new(),
+                telemetry: None,
+            },
+        },
+    );
+    let media_empty = registry
+        .subscribe()
+        .borrow()
+        .printers
+        .values()
+        .next()
+        .cloned()
+        .unwrap();
+    assert!(is_advertisable(&media_empty));
+}
 
 #[tokio::test]
 #[ignore = "Requires an IPv4 multicast interface"]

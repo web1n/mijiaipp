@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::printer::{PrinterRegistry, RegistrySnapshot};
+use crate::printer::{Printer, PrinterRegistry, PrinterState, RegistrySnapshot, StopReason};
 
 use advertisement::Advertisement;
 
@@ -101,10 +101,14 @@ impl Publisher {
 
     async fn reconcile(&mut self, snapshot: &RegistrySnapshot) -> io::Result<()> {
         self.minimum_suffixes
-            .retain(|id, _| snapshot.printers.contains_key(id));
+            .retain(|id, _| snapshot.printers.get(id).is_some_and(is_advertisable));
         let mut plan = BTreeMap::new();
         let mut occupied = HashSet::new();
-        let mut printers: Vec<_> = snapshot.printers.values().collect();
+        let mut printers: Vec<_> = snapshot
+            .printers
+            .values()
+            .filter(|printer| is_advertisable(printer))
+            .collect();
         printers.sort_by_key(|printer| !self.registered.contains_key(&printer.id));
         for printer in printers {
             let mut suffix = self.minimum_suffixes.get(&printer.id).copied().unwrap_or(1);
@@ -141,6 +145,11 @@ impl Publisher {
             if let Some(info) = &registration.airprint {
                 unregister(&self.airprint, info).await?;
             }
+            info!(
+                printer_id = %id,
+                name = %registration.advertisement.instance,
+                "DNS-SD service withdrawn"
+            );
         }
 
         for (id, advertisement) in plan {
@@ -262,6 +271,10 @@ impl Publisher {
         }
         false
     }
+}
+
+fn is_advertisable(printer: &Printer) -> bool {
+    printer.status.state != PrinterState::Stopped(StopReason::Offline)
 }
 
 async fn unregister(daemon: &ServiceDaemon, info: &ServiceInfo) -> io::Result<()> {
