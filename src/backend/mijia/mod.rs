@@ -140,7 +140,9 @@ impl Backend for MijiaBackend {
         state.reconcile(self, &mut discovery, true).await;
         discovery.mark_ready();
 
-        let mut paired_tick = tokio::time::interval(PAIRED_POLL_INTERVAL);
+        let now = tokio::time::Instant::now();
+        let mut paired_tick =
+            tokio::time::interval_at(now + PAIRED_POLL_INTERVAL, PAIRED_POLL_INTERVAL);
         paired_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
