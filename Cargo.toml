@@ -3,10 +3,33 @@ name = "rustipp"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["bluetooth"]
+bluetooth = [
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:objc2-io-bluetooth",
+    "dep:bluer",
+    "dep:windows",
+]
+mijia = [
+    "bluetooth",
+    "dep:aes",
+    "dep:num-bigint",
+    "dep:rand",
+    "dep:serde",
+    "dep:serde_json",
+]
+
 [dependencies]
+aes = { version = "0.8", optional = true }
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
+num-bigint = { version = "0.4", optional = true }
+rand = { version = "0.9", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
@@ -23,3 +46,14 @@ futures-util = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 hayro = "0.10"
 async-compression = { version = "0.4.56", features = ["tokio", "gzip", "deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDate", "NSRunLoop", "NSString"], optional = true }
+objc2-io-bluetooth = { version = "0.3", features = ["IOBluetoothDevice", "IOBluetoothRFCOMMChannel", "IOBluetoothSDPServiceRecord", "IOBluetoothSDPUUID", "IOBluetoothUserLib", "Bluetooth"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer = { version = "0.17", features = ["bluetoothd", "rfcomm"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61", features = ["Win32_Devices_Bluetooth", "Win32_Foundation", "Win32_Networking_WinSock"], optional = true }
