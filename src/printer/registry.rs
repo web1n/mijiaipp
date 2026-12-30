@@ -47,7 +47,7 @@ impl PrinterRegistry {
         shutdown: CancellationToken,
     ) -> io::Result<()> {
         let (_tx, refresh) = watch::channel(0);
-        self.discover_with_options(backend, refresh, None, shutdown)
+        self.discover_with_options(backend, refresh, None, None, shutdown)
             .await
     }
 
@@ -55,6 +55,7 @@ impl PrinterRegistry {
         &self,
         backend: &dyn Backend,
         refresh: watch::Receiver<u64>,
+        refresh_completed: Option<watch::Sender<u64>>,
         ready: Option<tokio::sync::oneshot::Sender<()>>,
         shutdown: CancellationToken,
     ) -> io::Result<()> {
@@ -65,6 +66,7 @@ impl PrinterRegistry {
             registry: self.clone(),
             backend: name,
             refresh,
+            refresh_completed,
             ready,
         };
         let result = backend.discover(discovery, shutdown.clone()).await;

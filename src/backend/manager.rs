@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use tokio::sync::{oneshot, watch};
@@ -17,6 +17,8 @@ pub struct BackendManager {
     by_name: HashMap<&'static str, Arc<dyn Backend>>,
     refresh: watch::Sender<u64>,
     ready: watch::Sender<bool>,
+    refresh_receivers: Mutex<Vec<watch::Receiver<u64>>>,
+    manual_refresh: tokio::sync::Mutex<()>,
 }
 
 impl Default for BackendManager {
@@ -34,6 +36,8 @@ impl BackendManager {
             by_name: HashMap::new(),
             refresh,
             ready,
+            refresh_receivers: Mutex::new(Vec::new()),
+            manual_refresh: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -56,9 +60,35 @@ impl BackendManager {
     }
 
     pub fn trigger_refresh(&self) {
+        self.next_refresh_generation();
+    }
+
+    fn next_refresh_generation(&self) -> u64 {
+        let mut requested = 0;
         self.refresh.send_modify(|generation| {
             *generation = generation.wrapping_add(1);
+            requested = *generation;
         });
+        requested
+    }
+
+    pub async fn refresh_and_wait(&self) -> io::Result<()> {
+        let Ok(_guard) = self.manual_refresh.try_lock() else {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "已有刷新正在进行",
+            ));
+        };
+        self.wait_ready().await;
+        let receivers = self.refresh_receivers.lock().unwrap().clone();
+        let generation = self.next_refresh_generation();
+        for mut completed in receivers {
+            completed
+                .wait_for(|current| *current >= generation)
+                .await
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
     }
 
     pub async fn wait_ready(&self) {
@@ -75,35 +105,48 @@ impl BackendManager {
         registry: &PrinterRegistry,
         shutdown: CancellationToken,
     ) -> io::Result<()> {
-        let _ = self.ready.send(false);
+        self.ready.send_replace(false);
         if self.backends.is_empty() {
-            let _ = self.ready.send(true);
+            self.ready.send_replace(true);
             shutdown.cancelled().await;
             return Ok(());
         }
         let mut ready_rxs = Vec::with_capacity(self.backends.len());
         let mut tasks = JoinSet::new();
+        let mut refresh_receivers = Vec::new();
         for backend in &self.backends {
             let backend = backend.clone();
             let registry = registry.clone();
             let refresh = self.refresh.subscribe();
             let shutdown = shutdown.clone();
+            let refresh_completed = backend.supports_refresh().then(|| {
+                let (sender, receiver) = watch::channel(*refresh.borrow());
+                refresh_receivers.push(receiver);
+                sender
+            });
             let (ready_tx, ready_rx) = oneshot::channel();
             ready_rxs.push(ready_rx);
             tasks.spawn(async move {
                 let name = backend.name();
                 let result = registry
-                    .discover_with_options(backend.as_ref(), refresh, Some(ready_tx), shutdown)
+                    .discover_with_options(
+                        backend.as_ref(),
+                        refresh,
+                        refresh_completed,
+                        Some(ready_tx),
+                        shutdown,
+                    )
                     .await;
                 (name, result)
             });
         }
+        *self.refresh_receivers.lock().unwrap() = refresh_receivers;
         let ready_tx = self.ready.clone();
         let ready_tracker = tokio::spawn(async move {
             for rx in ready_rxs {
                 let _ = rx.await;
             }
-            let _ = ready_tx.send(true);
+            ready_tx.send_replace(true);
         });
         let mut first_error = None;
         while let Some(joined) = tasks.join_next().await {
@@ -239,6 +282,25 @@ mod tests {
             shutdown.cancelled().await;
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_waits_for_backend_and_rejects_overlap() {
+        let manager = BackendManager::new();
+        let (completed, receiver) = watch::channel(0);
+        manager.refresh_receivers.lock().unwrap().push(receiver);
+        manager.ready.send_replace(true);
+
+        let mut request = std::pin::pin!(manager.refresh_and_wait());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(request.as_mut(), &mut context).is_pending());
+        assert_eq!(
+            manager.refresh_and_wait().await.unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+        );
+
+        completed.send_replace(1);
+        request.await.unwrap();
     }
 
     #[tokio::test]

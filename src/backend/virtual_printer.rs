@@ -178,6 +178,7 @@ impl Backend for VirtualBackend {
             });
         }
         discovery.mark_ready();
+        discovery.mark_ready();
         shutdown.cancelled().await;
         Ok(())
     }

@@ -45,6 +45,10 @@ pub trait Backend: Send + Sync {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    fn supports_refresh(&self) -> bool {
+        false
+    }
+
     async fn discover(&self, discovery: Discovery, shutdown: CancellationToken) -> io::Result<()>;
 }
 
@@ -82,6 +86,7 @@ pub struct Discovery {
     pub(crate) registry: PrinterRegistry,
     pub(crate) backend: &'static str,
     pub(crate) refresh: watch::Receiver<u64>,
+    pub(crate) refresh_completed: Option<watch::Sender<u64>>,
     pub(crate) ready: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
@@ -97,6 +102,17 @@ impl Discovery {
     }
 
     pub async fn wait_refresh(&mut self) -> bool {
-        self.refresh.changed().await.is_ok()
+        self.wait_refresh_generation().await.is_some()
+    }
+
+    pub async fn wait_refresh_generation(&mut self) -> Option<u64> {
+        self.refresh.changed().await.ok()?;
+        Some(*self.refresh.borrow_and_update())
+    }
+
+    pub fn finish_refresh(&self, generation: u64) {
+        if let Some(completed) = &self.refresh_completed {
+            completed.send_replace(generation);
+        }
     }
 }

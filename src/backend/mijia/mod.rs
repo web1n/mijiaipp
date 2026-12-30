@@ -226,6 +226,10 @@ impl Backend for MijiaBackend {
         Ok(())
     }
 
+    fn supports_refresh(&self) -> bool {
+        true
+    }
+
     async fn discover(
         &self,
         mut discovery: Discovery,
@@ -260,13 +264,12 @@ impl Backend for MijiaBackend {
                         });
                     }
                 }
-                refreshed = discovery.wait_refresh() => {
-                    if !refreshed {
-                        break;
-                    }
+                refreshed = discovery.wait_refresh_generation() => {
+                    let Some(generation) = refreshed else { break };
                     debug!("Manual refresh requested for Mijia backend");
                     state.refresh_paired(&self.bluetooth).await;
                     state.reconcile(self, &mut discovery, true).await;
+                    discovery.finish_refresh(generation);
                 }
             }
         }
